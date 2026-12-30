@@ -215,7 +215,8 @@ def inspect_signed(app, expected, team):
     check_app(app, expected)
     run(
         "codesign", "--verify", "--deep", "--strict", "--test-requirement",
-        f'anchor apple generic and certificate leaf[subject.OU] = "{team}"', app,
+        # codesign treats a requirement without a leading '=' as a file path.
+        f'=anchor apple generic and certificate leaf[subject.OU] = "{team}"', app,
     )
     entitlements = plistlib.loads(subprocess.check_output(
         ["codesign", "--display", "--entitlements", ":-", str(app)],

@@ -244,11 +244,14 @@ class ArchiveTests(unittest.TestCase):
         for alteration in (None, {"get-task-allow": True}, {"beta-reports-active": False},
                            {"application-identifier": "wrong"}):
             entries = entitlements if alteration is None else entitlements | alteration
-            with patch.object(tf, "check_app"), patch.object(tf, "run"):
+            with patch.object(tf, "check_app"), patch.object(tf, "run") as verify:
                 with patch.object(tf.subprocess, "check_output",
                                   side_effect=[plistlib.dumps(entries), plistlib.dumps(profile)]):
                     if alteration is None:
                         tf.inspect_signed(self.app, self.expected, team)
+                        args = verify.call_args.args
+                        requirement = args[args.index("--test-requirement") + 1]
+                        self.assertEqual(requirement, f'=anchor apple generic and certificate leaf[subject.OU] = "{team}"')
                     else:
                         with self.assertRaises(ValueError):
                             tf.inspect_signed(self.app, self.expected, team)
