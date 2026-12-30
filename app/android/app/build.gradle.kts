@@ -7,6 +7,19 @@ plugins {
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
+// API 35 runtime for Robolectric 4.14.1 and @Config(sdk = [35]). Resolve once
+// through the project's mavenCentral(), not Robolectric's per-test HTTP fetcher.
+val robolectricSdkRuntime by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+    isTransitive = false
+}
+val robolectricSdkDirectory = layout.buildDirectory.dir("robolectric-sdk")
+val prepareRobolectricSdk by tasks.registering(Sync::class) {
+    from(robolectricSdkRuntime)
+    into(robolectricSdkDirectory)
+}
+
 val catalogAssets = layout.buildDirectory.dir("generated/catalogAssets")
 val prepareCatalog by tasks.registering(Copy::class) {
     val shared = rootProject.file("../shared/catalog.json")
@@ -80,12 +93,18 @@ android {
 tasks.named("preBuild").configure { dependsOn(prepareCatalog) }
 tasks.matching { it.name == "preDebugBuild" }.configureEach { dependsOn(prepareDemoCatalog) }
 tasks.withType<Test>().configureEach {
+    dependsOn(prepareRobolectricSdk)
+    inputs.files(robolectricSdkRuntime).withPropertyName("robolectricSdkRuntime")
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.usePreinstrumentedJars", "true")
+    systemProperty("robolectric.dependency.dir", robolectricSdkDirectory.get().asFile.absolutePath)
     providers.gradleProperty("localWorkerTestUrl").orNull?.let {
         systemProperty("recipeworkshop.localWorker", it)
     }
 }
 
 dependencies {
+    robolectricSdkRuntime("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     implementation(platform("androidx.compose:compose-bom:2025.04.01"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3")
