@@ -9,6 +9,37 @@ usable without the local service. A selected recipe replaces the suggestions;
 ingredients and method sit side by side when there is room. Cooking keeps the
 current step and ingredient checklist as the layout changes.
 
+## Website catalog
+
+Publishing a vegetarian recipe on the site makes it available for app distribution.
+The site is the source of truth. Add a dated `_posts/YYYY-MM-DD-slug.md` using
+the existing `recipe` fields. Keep the slug stable for favorites, or set
+`app_catalog.id` to its original value after renaming. Use ordinary Markdown
+bullets for ingredients and an ordered list for directions. Supply servings
+and a prep/cook duration in whole minutes or hours (or `app_catalog.minutes`).
+Non-recipes, unpublished or future posts, `vegetarian: false` and the legacy
+`app_catalog.approved: false` opt-out are excluded. Submissions and drafts are
+not posts; they still need editorial review. Site images are not republished.
+
+Without `app_catalog`, a recipe appears as a dish in Explore with no inferred
+meals or dietary tags. Use `role: pantry` for staples, or assign meals for Today:
+
+```yaml
+app_catalog:
+  role: main
+  meals: [lunch, dinner]
+```
+
+Each Pages build renders `https://recipeworkshop.in/catalog/v1/recipes.json`
+from `site.posts`. Its revision counts seconds since January 2020 UTC. The
+website job checks the rendered recipe list against the Python export. A
+post-only update does not require editing an app or uploading a new build.
+Release apps check on foreground at most every six hours and offer manual
+refresh. A failed or invalid download keeps the last usable offline copy.
+Explore lists all recipes by default. When there is no matching meal, Today
+distinguishes alternatives from actual meal suggestions and retains diet and
+time limits.
+
 ### Optional Cookbook metadata
 
 Reviewed `app_catalog` metadata may include a short `summary`, a `photo` key
@@ -24,18 +55,20 @@ without links or local artwork use the full ingredient list and text layout.
 - [iOS](ios/README.md): generate the Xcode project and launch a simulator.
 - [Android](android/README.md): build the APK and configure the emulator's
   loopback connection.
-- `shared/catalog.json` is a valid empty starter catalog until editorial
-  approval. `shared/catalog.demo.json` provides development-only data for
-  reviewing the cooking flow. Do not publish demo recipes.
+- `shared/catalog.json` is a generated offline snapshot for app releases.
+  `shared/catalog.demo.json` is a development-only fixture, never release data.
 - Swift domain checks: `swift test --package-path app/ios-core` from the root.
-- Reproduce the approved catalog: `python3 app/shared/export_catalog.py --revision 1`
-  from the root (Python dependencies in `app/shared/requirements.txt`).
-  Add `app_catalog.approved: true` to a post only after editorial review;
-  approved posts must provide a stable ID, role, meals, time and dietary
-  tags. The exporter reads existing servings, ingredients, and directions
-  from the same post; no parallel recipe text is maintained. For content updates,
-  export with a monotonically increasing revision. Nothing deploys this feed yet.
+- For a native release, regenerate the seed if posts have changed. Use a new
+  increasing seed revision below the current website revision and verify parity
+  before signing. Never edit generated recipe text by hand.
 - No Cloudflare account or credentials are needed to run the local service.
+
+```sh
+python3 -m pip install -r app/shared/requirements.txt
+python3 app/shared/export_catalog.py --revision 2 > app/shared/catalog.json.new && \
+  mv app/shared/catalog.json.new app/shared/catalog.json
+python3 ci/catalog-check.py
+```
 
 ```sh
 cd app/worker
@@ -92,10 +125,6 @@ release checks and internal-only export on a [trusted Mac](ios/README.md#trusted
 
 ## Still gated
 
-- Real seed content: review dietary rules, the okra sambar pairing, and
-  redistribution permissions. Existing posts are not activated automatically.
-- Live catalog feed: approve the publishing path; verify refresh and offline
-  fallback in installed beta apps without requiring app updates.
 - Live submissions and metrics: obtain scoped Cloudflare access and approve
   retention, spend limits, privacy disclosures, and the private review process.
 - Native verification: use Xcode with the current iPhone Duo SDK and

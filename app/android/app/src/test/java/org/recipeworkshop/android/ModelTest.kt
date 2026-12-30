@@ -22,6 +22,34 @@ internal fun fixtureDraft() = Draft(
 )
 
 class ModelTest {
+    @Test fun neutralDishesUseFallbackOnlyAndNeverInferUnreviewedDietMatches() {
+        val neutral = fixtureRecipe("neutral").copy(role = "dish", meals = emptyList(), diets = emptyList(), credit = "Site credit")
+        val lunch = fixtureRecipe("lunch")
+        val pantry = fixtureRecipe("pantry").copy(role = "pantry", meals = emptyList(), minutes = 15)
+        val slow = fixtureRecipe("slow").copy(minutes = 60)
+        val catalog = Catalog.read(fixtureCatalog(listOf(neutral, lunch, pantry, slow)))
+        assertTrue(catalog.valid)
+        assertEquals(neutral, catalog.recipes.first())
+        assertEquals("Dish", neutral.role.label())
+        assertTrue(Filters(diets = setOf("vegetarian")).matches(neutral))
+        assertFalse(Filters(diets = setOf("vegan")).matches(neutral))
+        assertFalse(Filters(diets = setOf("gluten-free")).matches(neutral))
+        val breakfast = catalog.todayRecipes("breakfast", Filters(maxMinutes = 30, diets = setOf("vegetarian")))
+        assertTrue(breakfast.meal.isEmpty())
+        assertEquals(listOf(neutral, lunch), breakfast.otherDishes)
+        assertEquals(listOf(pantry), breakfast.pantry)
+        val vegan = catalog.todayRecipes("breakfast", Filters(maxMinutes = 30, diets = setOf("vegan")))
+        assertEquals(listOf(lunch), vegan.otherDishes)
+        assertEquals(listOf(pantry), vegan.pantry)
+        val matches = catalog.todayRecipes("lunch", Filters(maxMinutes = 30))
+        assertEquals(listOf(lunch), matches.meal)
+        assertTrue(matches.otherDishes.isEmpty())
+        assertTrue(matches.pantry.isEmpty())
+        assertTrue(Catalog(listOf(neutral.copy(meals = listOf("lunch")))).todayRecipes("lunch", Filters()).meal.isEmpty())
+        assertEquals(neutral.credit, AppState.decode(AppState().open(neutral).encoded()).recipe?.credit)
+        assertFalse(Catalog.read(fixtureCatalog(listOf(neutral)).replace("\"Site credit\"", "7")).valid)
+    }
+
     @Test fun optionalEditorialMetadataIsStrictAndBackwardsCompatible() {
         val recipe = fixtureRecipe().copy(
             photo = "recipe_fixture", summary = "Synthetic editorial summary.",

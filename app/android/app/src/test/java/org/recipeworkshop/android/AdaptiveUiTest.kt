@@ -31,12 +31,56 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w400dp-h850dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AdaptiveUiTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun exploreDefaultAllShowsEveryGeneratedReleaseDishAndPantryEntry() {
+        val catalog = Catalog.read(File(checkNotNull(System.getProperty("recipeworkshop.releaseCatalog"))).readText())
+        assertTrue(catalog.valid)
+        assertTrue(catalog.recipes.isNotEmpty())
+        val state = AppState(tab = Tab.BROWSE)
+        compose.setContent {
+            WorkshopTheme { HomeContent(state, catalog, null, {}, {}) }
+        }
+        for (recipe in catalog.recipes) {
+            compose.onNodeWithText(recipe.title).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText("Pantry essentials").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun todayFallbackIsHonestlyLabelledFilteredAndCreditsRemainVisibleInRecipe() {
+        val dish = fixtureRecipe().copy(title = "Other lunch dish", credit = "Fixture author")
+        val pantry = fixtureRecipe("pantry").copy(title = "Fixture pantry staple", role = "pantry", meals = emptyList(), minutes = 15)
+        val neutral = fixtureRecipe("neutral").copy(title = "Unreviewed diet dish", role = "dish", meals = emptyList(), diets = emptyList())
+        val slow = fixtureRecipe("slow").copy(title = "Too slow", minutes = 90)
+        val catalog = Catalog(listOf(dish, pantry, neutral, slow))
+        var state by mutableStateOf(AppState(mealSelection = "breakfast", filters = Filters(maxMinutes = 30, diets = setOf("vegan"))))
+        compose.setContent {
+            WorkshopTheme {
+                if (state.screen == Screen.RECIPE) RecipeContent(state, null) { state = it(state) }
+                else HomeContent(state, catalog, null, { state = it(state) }, {})
+            }
+        }
+        compose.onNodeWithText("No recipes for breakfast.").assertIsDisplayed()
+        compose.onNodeWithText("Other dishes · not breakfast").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Other lunch dish").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Unreviewed diet dish").assertDoesNotExist()
+        compose.onNodeWithText("Too slow").assertDoesNotExist()
+        compose.onNodeWithText("From the pantry · staples, not meal suggestions").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Fixture pantry staple").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Other lunch dish").performScrollTo().performClick()
+        compose.onNodeWithText("Credit: Fixture author").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals("breakfast", state.mealSelection)
+            assertEquals(setOf("vegan"), state.filters.diets)
+            assertEquals(dish, state.recipe)
+        }
+    }
 
     @Test fun todayAndSavedResumeOriginalSnapshotAfterBrowsingAndRelaunchWithoutCatalog() {
         val active = fixtureRecipe().copy(title = "Active recipe snapshot")

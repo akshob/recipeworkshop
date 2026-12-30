@@ -59,8 +59,11 @@ struct WorkshopRootView: View {
                         Notice(text: notice, symbol: "exclamationmark.triangle")
                             .padding(.horizontal)
                     }
-                    if store.isDemoCatalog {
-                        Label("Synthetic demo · not approved recipes", systemImage: "testtube.2")
+                    if store.isDemoCatalog || store.isLocalCatalog {
+                        Label(
+                            store.isDemoCatalog ? "Synthetic demo · not approved recipes" : "Local test catalog · synthetic",
+                            systemImage: "testtube.2"
+                        )
                             .font(.caption.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .padding(8)
@@ -95,6 +98,10 @@ struct WorkshopRootView: View {
                     .presentationDetents([.large])
                 }
             }
+        }
+        .task(id: scenePhase == .active && store.isOnline) {
+            guard scenePhase == .active && store.isOnline else { return }
+            await store.refreshAutomatically()
         }
         .task(id: clockGeneration) {
             guard scenePhase == .active else { return }

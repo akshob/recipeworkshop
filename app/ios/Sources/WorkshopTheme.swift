@@ -48,6 +48,7 @@ extension Recipe {
         switch role {
         case "pantry": return "Pantry staple"
         case "accompaniment": return "Accompaniment"
+        case "dish": return "Dish · no meal assigned"
         default: return "Dish"
         }
     }

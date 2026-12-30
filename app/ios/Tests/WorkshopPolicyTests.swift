@@ -31,6 +31,34 @@ final class WorkshopPolicyTests: XCTestCase {
         XCTAssertEqual(filters.browse(in: catalog).map(\.id), ["demo-dinner", "demo-pantry"])
     }
 
+    func testOtherDishesAndPantryAreHonestFallbackAndKeepTimeAndDietConstraints() throws {
+        let catalog = try syntheticCatalog()
+        var filters = RecipeFilters(manualMeal: .breakfast)
+        XCTAssertTrue(filters.today(in: catalog, at: Date()).isEmpty)
+        XCTAssertEqual(filters.otherDishesAndPantry(in: catalog, at: Date()).count, 3)
+        filters.maximumMinutes = 20
+        filters.diets = [.vegan, .dairyFree]
+        XCTAssertEqual(filters.otherDishesAndPantry(in: catalog, at: Date()).map(\.id), ["demo-pantry"])
+        filters.maximumMinutes = 5
+        XCTAssertTrue(filters.otherDishesAndPantry(in: catalog, at: Date()).isEmpty)
+        filters = RecipeFilters(manualMeal: .lunch)
+        XCTAssertFalse(filters.today(in: catalog, at: Date()).isEmpty)
+        XCTAssertTrue(filters.otherDishesAndPantry(in: catalog, at: Date()).isEmpty, "Do not call other recipes meal matches")
+    }
+
+    func testNeutralDishAppearsInExploreAndFallbackButNeverAsDietOrMealMatch() throws {
+        let catalog = try Catalog.load(Data("""
+        {"version":1,"revision":2,"recipes":[{"id":"neutral","title":"Test neutral dish","role":"dish",
+        "servings":"Test only","meals":[],"minutes":20,"ingredients":["Test only"],"steps":["Test only"],"diets":[]}]}
+        """.utf8))
+        var filters = RecipeFilters(manualMeal: .breakfast)
+        XCTAssertTrue(filters.today(in: catalog, at: Date()).isEmpty)
+        XCTAssertEqual(filters.otherDishesAndPantry(in: catalog, at: Date()).map(\.id), ["neutral"])
+        XCTAssertEqual(RecipeFilters().browse(in: catalog).map(\.id), ["neutral"])
+        filters.diets = [.vegan]
+        XCTAssertTrue(filters.otherDishesAndPantry(in: catalog, at: Date()).isEmpty, "Vegetarian is not a reviewed vegan label")
+    }
+
     func testShelfPreviewAndAppliedMatchesShareQueryAndSavedMembership() throws {
         let catalog = try syntheticCatalog()
         let date = Date()

@@ -95,7 +95,7 @@ fun HomeContent(
                 style = MaterialTheme.typography.bodySmall,
             )
             if (refresh != null) OutlinedButton(onClick = refresh, enabled = !refreshing) {
-                Text(if (refreshing) "Checking local catalog…" else "Refresh local catalog")
+                Text(if (refreshing) "Checking catalog…" else "Refresh catalog")
             }
         }
         if (saved) ResumeCookingCard(state, change)
@@ -142,9 +142,19 @@ fun HomeContent(
                 )
                 OutlinedButton(onClick = { change { it.withFilters(Filters()).withQuery("") } }) { Text("Clear search and filters") }
             } else {
-                if (!saved) Text(if (key == "browse-pantry") "Pantry essentials" else "Dishes", style = MaterialTheme.typography.headlineSmall)
-                items.forEach { recipe ->
-                    RecipeCard(recipe, recipe.id in state.favorites, { change { it.open(recipe) } }, { favorite(recipe) })
+                val sections = when {
+                    saved -> listOf("" to items)
+                    key == "browse-all" -> listOf(
+                        "Dishes" to items.filter { it.role != "pantry" },
+                        "Pantry essentials" to items.filter { it.role == "pantry" },
+                    )
+                    else -> listOf((if (key == "browse-pantry") "Pantry essentials" else "Dishes") to items)
+                }
+                sections.forEach { (heading, section) ->
+                    if (section.isNotEmpty() && heading.isNotBlank()) Text(heading, style = MaterialTheme.typography.headlineSmall)
+                    section.forEach { recipe ->
+                        RecipeCard(recipe, recipe.id in state.favorites, { change { it.open(recipe) } }, { favorite(recipe) })
+                    }
                 }
                 if (items.isEmpty()) Text("No recipes in this section.")
             }
@@ -164,7 +174,8 @@ fun HomeContent(
 @Composable
 private fun TodayContent(state: AppState, catalog: Catalog, fold: FoldingFeature?, change: ChangeState, favorite: (Recipe) -> Unit) {
     val meal = state.currentMeal(LocalTime.now().hour)
-    val matches = catalog.recipes.filter { state.filters.copy(meal = "").matches(it) && meal in it.meals }
+    val choices = catalog.todayRecipes(meal, state.filters)
+    val matches = choices.meal
     val recipe = matches.firstOrNull()
     val lead: @Composable () -> Unit = {
         Column(
@@ -195,8 +206,23 @@ private fun TodayContent(state: AppState, catalog: Catalog, fold: FoldingFeature
                 )
                 Text(
                     if (catalog.recipes.isEmpty()) "There aren’t any approved recipes in this collection yet. Start a draft and keep it on this device."
-                    else "Keep your choices or try another meal. We won’t invent a recommendation.",
+                    else "Other dishes and pantry below respect your time and dietary choices. They are not ${meal.lowercase()} suggestions.",
                 )
+                if (choices.otherDishes.isNotEmpty()) {
+                    Text("Other dishes · not ${meal.lowercase()}", style = MaterialTheme.typography.headlineSmall)
+                    choices.otherDishes.forEach { other ->
+                        RecipeCard(other, other.id in state.favorites, { change { it.open(other) } }, { favorite(other) })
+                    }
+                }
+                if (choices.pantry.isNotEmpty()) {
+                    Text("From the pantry · staples, not meal suggestions", style = MaterialTheme.typography.headlineSmall)
+                    choices.pantry.forEach { staple ->
+                        RecipeCard(staple, staple.id in state.favorites, { change { it.open(staple) } }, { favorite(staple) })
+                    }
+                }
+                if (catalog.recipes.isNotEmpty() && choices.otherDishes.isEmpty() && choices.pantry.isEmpty()) {
+                    Text("No other dishes or pantry staples match these time and dietary choices.")
+                }
                 if (catalog.recipes.isNotEmpty()) Button(onClick = { change { it.copy(tab = Tab.BROWSE) } }) { Text("Explore recipes") }
             }
             DraftAction(state, change)
@@ -272,10 +298,18 @@ private fun RecipeCard(recipe: Recipe, saved: Boolean, open: () -> Unit, favorit
             )
             Text(recipe.metadata(), style = MaterialTheme.typography.bodyMedium)
             recipe.summary?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+            RecipeCredit(recipe)
             if (recipe.diets.isNotEmpty()) Text(recipe.diets.joinToString(" · ") { it.label() }, style = MaterialTheme.typography.bodySmall)
             Button(onClick = open) { Text("View recipe") }
             if (favorite != null) TextButton(onClick = favorite) { Text(if (saved) "Saved ✓" else "Save recipe") }
         }
+    }
+}
+
+@Composable
+fun RecipeCredit(recipe: Recipe) {
+    recipe.credit?.trim()?.takeIf(String::isNotEmpty)?.let {
+        Text("Credit: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -349,7 +383,7 @@ private fun FilterEditor(state: AppState, catalog: Catalog, change: ChangeState)
                 edit { it.copy(diets = if (diet in it.diets) it.diets - diet else it.diets + diet) }
             }
         }
-        Text("Matches meet every selected preference. Labels are catalog information, not an allergy guarantee.", style = MaterialTheme.typography.bodySmall)
+        Text("All recipes are vegetarian. Other dietary matches require supplied labels, not guesses. Labels are not an allergy guarantee.", style = MaterialTheme.typography.bodySmall)
         HorizontalDivider()
         val count = catalog.recipes.count {
             draft.matches(it) && (state.tab != Tab.TODAY || state.currentMeal(LocalTime.now().hour) in it.meals) &&
@@ -359,6 +393,10 @@ private fun FilterEditor(state: AppState, catalog: Catalog, change: ChangeState)
                 })
         }
         Text("$count ${if (count == 1) "recipe matches" else "recipes match"}", style = MaterialTheme.typography.titleMedium)
+        if (state.tab == Tab.TODAY && count == 0) {
+            val fallback = catalog.todayRecipes(state.currentMeal(LocalTime.now().hour), draft)
+            Text("${fallback.otherDishes.size + fallback.pantry.size} other dishes and pantry staples match time and diet.")
+        }
         Button(onClick = { change { it.withFilters(draft).copy(filterDraft = null) } }, modifier = Modifier.fillMaxWidth()) { Text("Apply filters") }
         OutlinedButton(
             onClick = { edit { Filters(meal = it.meal, role = it.role) } }, modifier = Modifier.fillMaxWidth(),

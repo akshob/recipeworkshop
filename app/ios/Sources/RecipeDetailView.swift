@@ -91,8 +91,17 @@ struct RecipeDetailView: View {
                 .fontDesign(.serif)
                 .accessibilityAddTraits(.isHeader)
             RecipeMetadata(recipe: recipe)
+            if recipe.role == "dish" {
+                Text(recipe.roleTitle).font(.subheadline).foregroundStyle(.secondary)
+            }
             if let summary = recipe.summary, !summary.isEmpty {
                 Text(summary).lineSpacing(4)
+            }
+            if let credit = recipe.credit {
+                Text("Credit: \(credit)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("recipe.credit")
             }
             Label("Available offline", systemImage: "checkmark.circle")
                 .font(.caption)
@@ -144,6 +153,7 @@ struct RecipeDetailView: View {
     private var method: some View {
         VStack(alignment: .leading, spacing: 20) {
             SectionEyebrow(text: "Method")
+                .accessibilityIdentifier("recipe.method")
             ForEach(Array(recipe.steps.enumerated()), id: \.offset) { index, step in
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text("\(index + 1).")

@@ -42,7 +42,7 @@ struct WorkshopSettingsView: View {
                 }
                 Section("About this build") {
                     Text("Recipe Workshop · native v1 prototype")
-                    Text("iOS 17 and later. No production service, analytics SDK, accounts, notifications, paid plan or automatic catalog downloads. Only rights-approved recipes may enter the normal catalog.")
+                    Text("iOS 17 and later. Approved recipes are bundled for offline use. The read-only HTTPS catalog is checked on launch and foreground, at most once per six hours; Refresh checks on demand. No live submissions, diagnostics collection, accounts or analytics SDK.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

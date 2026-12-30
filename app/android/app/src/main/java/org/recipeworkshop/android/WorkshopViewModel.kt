@@ -18,15 +18,20 @@ interface StateStorage {
     fun save(state: AppState)
 }
 
-class PreferenceStorage(application: Application) : StateStorage {
+class PreferenceStorage(application: Application) : StateStorage, CatalogStorage {
     private val preferences = application.getSharedPreferences("workshop-local-v1", 0)
     override fun load(): AppState = AppState.decode(preferences.getString("state", null))
     override fun save(state: AppState) {
         check(preferences.edit().putString("state", state.encoded()).commit()) { "Local storage failed." }
     }
-    fun loadCatalog(): String? = preferences.getString("catalog", null)
-    fun saveCatalog(raw: String) {
+    override fun loadCatalog(): String? = preferences.getString("catalog", null)
+    override fun saveCatalog(raw: String) {
         check(preferences.edit().putString("catalog", raw).commit()) { "Catalog storage failed." }
+    }
+    override fun loadCatalogAttempt(): Long? =
+        if (preferences.contains("catalog-attempt")) preferences.getLong("catalog-attempt", 0) else null
+    override fun saveCatalogAttempt(timeMillis: Long) {
+        check(preferences.edit().putLong("catalog-attempt", timeMillis).commit()) { "Catalog timestamp storage failed." }
     }
 }
 
@@ -57,21 +62,17 @@ class WorkshopViewModel(application: Application) : AndroidViewModel(application
     private val bundledCatalog: Catalog = runCatching {
         application.assets.open("catalog.json").bufferedReader().use { Catalog.read(it.readText()) }
     }.getOrElse { Catalog(emptyList(), "The local catalog is unavailable.", valid = false) }
-    private val mutableCatalog = MutableStateFlow(
-        storage.loadCatalog()?.let(Catalog::read)?.takeIf { it.valid && it.revision >= bundledCatalog.revision } ?: bundledCatalog,
+    private val catalogRepository = CatalogRepository(
+        bundledCatalog, storage, catalogAccess(BuildConfig.DEBUG, BuildConfig.LOCAL_SUBMISSION_URL),
     )
-    val catalog = mutableCatalog.asStateFlow()
-    private val mutableRefreshing = MutableStateFlow(false)
-    val refreshing = mutableRefreshing.asStateFlow()
+    val catalog = catalogRepository.catalog
+    val refreshing = catalogRepository.refreshing
     private val submissionTransport: SubmissionTransport? =
         BuildConfig.LOCAL_SUBMISSION_URL.takeIf(String::isNotBlank)?.let {
             runCatching { LoopbackSubmissionTransport(it) }.getOrNull()
         }
     val canSend: Boolean = submissionTransport != null
-    private val catalogTransport: CatalogTransport? = BuildConfig.LOCAL_SUBMISSION_URL.takeIf(String::isNotBlank)?.let {
-        runCatching { LoopbackCatalogTransport(LocalEndpoint.sibling(it, "/catalog/v1/recipes.json")) }.getOrNull()
-    }
-    val canRefresh: Boolean = catalogTransport != null
+    val canRefresh: Boolean = catalogRepository.canRefresh
     private val telemetry: TelemetryClient? = BuildConfig.LOCAL_SUBMISSION_URL.takeIf(String::isNotBlank)?.let {
         runCatching {
             TelemetryClient(
@@ -84,7 +85,7 @@ class WorkshopViewModel(application: Application) : AndroidViewModel(application
     fun change(transform: (AppState) -> AppState) {
         val before = mutableState.value
         mutableState.update(transform)
-        transitionEvents(before, mutableState.value, mutableCatalog.value).forEach { (name, value) -> emit(name, value) }
+        transitionEvents(before, mutableState.value, catalog.value).forEach { (name, value) -> emit(name, value) }
         viewModelScope.launch {
             try {
                 persist()
@@ -109,31 +110,25 @@ class WorkshopViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun refreshCatalog() {
-        val transport = catalogTransport ?: return
-        if (mutableRefreshing.value) return
-        mutableRefreshing.value = true
+    fun refreshCatalog() = requestCatalogRefresh(automatic = false)
+    fun refreshCatalogOnForeground() = requestCatalogRefresh(automatic = true)
+
+    private fun requestCatalogRefresh(automatic: Boolean) {
         viewModelScope.launch {
-            try {
-                val raw = transport.fetch()
-                val downloaded = Catalog.read(raw)
-                require(downloaded.valid) { "Invalid snapshot." }
-                if (downloaded.revision <= mutableCatalog.value.revision) {
-                    mutableMessage.value = "Your local catalog is up to date."
-                    emit("catalog_refresh", "unchanged")
-                } else {
-                    withContext(Dispatchers.IO) { storage.saveCatalog(raw) }
-                    mutableCatalog.value = downloaded
-                    mutableMessage.value = "Local catalog saved for offline use. Cooking progress is unchanged."
+            when (catalogRepository.refresh(automatic)) {
+                CatalogRefreshResult.UPDATED -> if (!automatic) {
+                    mutableMessage.value = "Catalog saved for offline use. Cooking progress is unchanged."
                     emit("catalog_refresh", "success")
                 }
-            } catch (error: CancellationException) {
-                throw error
-            } catch (_: Exception) {
-                mutableMessage.value = "Refresh failed. Your previous catalog and cooking progress are unchanged."
-                emit("catalog_refresh", "failure")
-            } finally {
-                mutableRefreshing.value = false
+                CatalogRefreshResult.UNCHANGED -> if (!automatic) {
+                    mutableMessage.value = "Your catalog is up to date."
+                    emit("catalog_refresh", "unchanged")
+                }
+                CatalogRefreshResult.FAILED -> if (!automatic) {
+                    mutableMessage.value = "Refresh failed. Your previous catalog and cooking progress are unchanged."
+                    emit("catalog_refresh", "failure")
+                }
+                else -> Unit
             }
         }
     }

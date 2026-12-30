@@ -162,7 +162,7 @@ fun SettingsContent(state: AppState, change: ChangeState) {
             change { it.copy(telemetryOptIn = !it.telemetryOptIn) }
         }
         Text("Off by default. Separate from publication permission. Only allowlisted event names and coarse values with platform “android”; no recipe IDs, text, contact details or device identifiers.")
-        Text("No production collection endpoint. Local development events require an explicitly configured loopback test service; nothing is queued for later.")
+        Text("No production diagnostics or submission endpoint. Local development events require an explicitly configured loopback test service; nothing is queued for later.")
         HorizontalDivider()
         Button(onClick = { change { it.copy(screen = Screen.SUBMISSION) } }) {
             Text(if (state.hasDraft) "Continue your draft" else "Write a recipe")
@@ -170,6 +170,12 @@ fun SettingsContent(state: AppState, change: ChangeState) {
         TextButton(onClick = { change { it.copy(screen = Screen.HOME) } }) { Text("Back to recipes") }
         HorizontalDivider()
         Text("About this collection", style = MaterialTheme.typography.titleLarge)
-        Text(if (BuildConfig.DEMO_CATALOG) "Debug uses synthetic demonstration recipes, not publication-approved content." else "Only the bundled approved catalog is included. An empty collection is intentional when no recipes are approved.")
+        Text(
+            when {
+                BuildConfig.DEMO_CATALOG -> "Debug uses synthetic demonstration recipes, not publication-approved content. Public catalog refresh is disabled."
+                BuildConfig.DEBUG -> "Debug has no synthetic catalog bundled. Public catalog refresh is disabled."
+                else -> "Owner-approved vegetarian recipes are bundled and available offline. Launch and foreground may check the read-only recipeworkshop.in catalog, at most once per 6 hours. Refresh manually in Explore."
+            },
+        )
     }
 }

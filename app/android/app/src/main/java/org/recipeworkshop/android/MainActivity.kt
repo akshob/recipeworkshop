@@ -57,6 +57,11 @@ import kotlinx.coroutines.flow.map
 class MainActivity : ComponentActivity() {
     private val model: WorkshopViewModel by viewModels()
 
+    override fun onStart() {
+        super.onStart()
+        model.refreshCatalogOnForeground()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val layout = WindowInfoTracker.getOrCreate(this).windowLayoutInfo(this).map {

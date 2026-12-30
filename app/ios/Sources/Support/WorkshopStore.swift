@@ -21,20 +21,26 @@ final class WorkshopStore {
     private(set) var contributionStatus: String?
     private(set) var diagnosticStatus: String?
     private(set) var isDemoCatalog = false
+    private(set) var isLocalCatalog = false
 
     @ObservationIgnored private var storage: LocalStorage?
     @ObservationIgnored private var canPersist = true
     @ObservationIgnored private let stateFileName: String
     @ObservationIgnored private let catalogFileName: String
+    @ObservationIgnored private let bundledCatalogData: Data?
+    @ObservationIgnored private var approvedCatalog: Catalog?
 #if canImport(Network)
     @ObservationIgnored private let monitor = NWPathMonitor()
 #endif
     @ObservationIgnored private var diagnosticsTask: Task<Void, Never>?
 
-    init() {
+    init(storageDirectory: URL? = nil, bundledCatalogData: Data? = nil) {
+        self.bundledCatalogData = bundledCatalogData
         var restored = WorkshopState()
         var fileName = Self.demoRequested ? "state.demo.json" : "state.json"
-        var cacheFileName = "catalog.json"
+        // The pre-approval cache may contain local synthetic data. Never adopt it
+        // as an approved feed; loopback and UI-test caches remain separate.
+        var cacheFileName = "catalog.approved.json"
 #if DEBUG && targetEnvironment(simulator)
         if let session = Self.uiTestSession {
             fileName = "state.uitest.\(session).json"
@@ -44,7 +50,7 @@ final class WorkshopStore {
         stateFileName = fileName
         catalogFileName = cacheFileName
         do {
-            let storage = try LocalStorage()
+            let storage = try LocalStorage(directory: storageDirectory)
             self.storage = storage
             if let data = try storage.read(fileName) {
                 restored = try JSONDecoder().decode(WorkshopState.self, from: data)
@@ -78,6 +84,17 @@ final class WorkshopStore {
 #else
         nil
 #endif
+    }
+
+    var isCatalogNetworkingAllowed: Bool {
+#if DEBUG && targetEnvironment(simulator)
+        if Self.uiTestSession != nil { return false }
+#endif
+        return !Self.demoRequested && !isDemoCatalog
+    }
+
+    var canRefreshCatalog: Bool {
+        isCatalogNetworkingAllowed && !isRefreshing && isOnline
     }
     var canSendContribution: Bool {
         state.contribution.isValid && endpoint != nil && isOnline &&
@@ -197,38 +214,41 @@ final class WorkshopStore {
         }
     }
 
-    func refresh(using suppliedTransport: (any CatalogTransport)? = nil) async {
-        guard !isRefreshing, !isDemoCatalog else { return }
+    func refreshAutomatically(at now: Date = Date(), using transport: (any CatalogTransport)? = nil) async {
+        guard isCatalogNetworkingAllowed, endpoint == nil,
+              transport != nil || isOnline,
+              CatalogRefreshPolicy.isDue(lastAttempt: state.lastCatalogRefreshAttempt, now: now) else { return }
+        await refresh(using: transport, at: now)
+    }
+
+    func refresh(using suppliedTransport: (any CatalogTransport)? = nil, at now: Date = Date()) async {
+        guard !isRefreshing, isCatalogNetworkingAllowed else { return }
+        let local = endpoint
+        let isLocal = local != nil
+        let cacheName = isLocal ? "catalog.local.json" : catalogFileName
+        let previous = isLocal ? (isLocalCatalog ? catalog : nil) : approvedCatalog
         let transport: any CatalogTransport
         if let configured = suppliedTransport {
             transport = configured
-        } else if let endpoint {
-            transport = LocalCatalogTransport(endpoint: endpoint)
+        } else if let local {
+            transport = LocalCatalogTransport(endpoint: local)
         } else {
-            catalogStatus = "No local catalog service configured. Your offline catalog is unchanged."
-            return
+            transport = ApprovedCatalogTransport()
         }
         isRefreshing = true
+        if !isLocal { state.lastCatalogRefreshAttempt = now }
         defer { isRefreshing = false }
         do {
             let data = try await transport.fetch()
-            let updated = try Catalog.load(data)
-            if let catalog {
-                guard updated.revision >= catalog.revision else {
-                    throw CatalogUpdateError.olderRevision
-                }
-                if updated.revision == catalog.revision {
-                    guard updated == catalog else { throw CatalogUpdateError.changedRevision }
-                    catalogStatus = "Already up to date · revision \(catalog.revision)"
-                    state.diagnostics.record(.catalogRefreshUnchanged)
-                    return
-                }
-            }
+            let updated = try CatalogRefreshPolicy.validatedUpdate(data, replacing: previous)
+            let unchanged = updated == previous
             guard let storage else { throw CatalogUpdateError.storageUnavailable }
-            try storage.write(data, name: catalogFileName)
+            try storage.write(data, name: cacheName)
             catalog = updated
-            catalogStatus = "Updated locally · revision \(updated.revision) · available offline"
-            state.diagnostics.record(.catalogRefreshSucceeded)
+            isLocalCatalog = isLocal
+            if !isLocal { approvedCatalog = updated }
+            catalogStatus = "\(unchanged ? "Up to date" : "Updated") · revision \(updated.revision) · available offline"
+            state.diagnostics.record(unchanged ? .catalogRefreshUnchanged : .catalogRefreshSucceeded)
         } catch {
             catalogStatus = "Refresh failed. Your previous offline catalog and cooking progress are unchanged."
             state.diagnostics.record(.catalogRefreshFailed)
@@ -242,6 +262,8 @@ final class WorkshopStore {
             let storage = try self.storage ?? LocalStorage()
             try storage.remove(stateFileName)
             try storage.remove(catalogFileName)
+            try storage.remove("catalog.local.json")
+            try storage.remove("catalog.json")
             self.storage = storage
             canPersist = true
             storageNotice = nil
@@ -266,7 +288,9 @@ final class WorkshopStore {
 
     private func loadCatalog() {
         catalog = nil
+        approvedCatalog = nil
         isDemoCatalog = false
+        isLocalCatalog = false
 #if DEBUG
         if Self.demoRequested {
             do {
@@ -298,21 +322,25 @@ final class WorkshopStore {
             }
         }
 #endif
-        if let url = Bundle.main.url(forResource: "catalog", withExtension: "json"),
-           let data = try? Data(contentsOf: url) {
+        let seed = bundledCatalogData ?? Bundle.main.url(forResource: "catalog", withExtension: "json")
+            .flatMap { try? Data(contentsOf: $0) }
+        if let data = seed {
             catalog = try? Catalog.load(data)
         }
         do {
             if let data = try storage?.read(catalogFileName) {
-                let cached = try Catalog.load(data)
-                if cached.revision >= (catalog?.revision ?? 0) {
-                    catalog = cached
-                }
+                catalog = try CatalogRefreshPolicy.validatedUpdate(data, replacing: catalog)
+            }
+            approvedCatalog = catalog
+            if endpoint != nil, let data = try storage?.read("catalog.local.json") {
+                catalog = try CatalogRefreshPolicy.validatedUpdate(data, replacing: nil)
+                isLocalCatalog = true
             }
             catalogStatus = catalog.map {
                 "Available offline · revision \($0.revision)"
-            } ?? "Catalog unavailable. Configure a local test service in Settings to try Refresh."
+            } ?? "Catalog unavailable. Try Refresh when online; your draft is kept on this device."
         } catch {
+            approvedCatalog = catalog
             catalogStatus = "The downloaded catalog could not be opened. Showing the bundled catalog instead."
         }
     }
@@ -339,15 +367,11 @@ final class WorkshopStore {
 #endif
 }
 
-private enum CatalogUpdateError: Error {
-    case olderRevision, changedRevision, storageUnavailable
-}
-
 private struct LocalStorage {
     let directory: URL
 
-    init() throws {
-        var directory = try FileManager.default.url(
+    init(directory suppliedDirectory: URL? = nil) throws {
+        var directory = try suppliedDirectory ?? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask,
             appropriateFor: nil, create: true
         ).appendingPathComponent("RecipeWorkshop", isDirectory: true)

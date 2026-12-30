@@ -1,0 +1,47 @@
+---
+layout: none
+permalink: /catalog/v1/recipes.json
+sitemap: false
+---
+{% assign published = site.posts | sort: 'path' %}
+{% assign first_recipe = true %}
+{
+  "version": 1,
+  "revision": {{ site.time | date: '%s' | minus: 1577836800 }},
+  "recipes": [
+  {% for post in published %}
+    {% assign meta = post.app_catalog %}
+    {% unless post.recipe %}{% continue %}{% endunless %}
+    {% if post.published == false or post.date > site.time or meta.approved == false or post.vegetarian == false or post.recipe.vegetarian == false %}{% continue %}{% endif %}
+    {% assign key = meta.id | default: post.slug %}
+    {% assign prefix = key | slice: 0, 5 %}
+    {% if prefix == 'demo-' %}{% continue %}{% endif %}
+    {% assign role = 'dish' %}
+    {% if meta.meals.size > 0 %}{% assign role = 'main' %}{% endif %}
+    {% assign minutes = 0 %}
+    {% for field in (1..2) %}
+      {% if field == 1 %}{% assign duration = post.recipe.prep %}{% else %}{% assign duration = post.recipe.cook %}{% endif %}
+      {% assign duration = duration | default: '0' | downcase | strip %}
+      {% assign value = duration | plus: 0 %}
+      {% if duration contains 'h' %}{% assign value = value | times: 60 %}{% endif %}
+      {% assign minutes = minutes | plus: value %}
+    {% endfor %}
+    {% unless first_recipe %},{% endunless %}{% assign first_recipe = false %}
+    {
+      "id": {{ key | jsonify }},
+      "title": {{ post.title | jsonify }},
+      "role": {{ meta.role | default: role | jsonify }},
+      "meals": {% if meta.meals %}{{ meta.meals | jsonify }}{% else %}[]{% endif %},
+      "diets": {% if meta.diets %}{{ meta.diets | jsonify }}{% else %}[]{% endif %},
+      "minutes": {{ meta.minutes | default: minutes | jsonify }},
+      "servings": {{ post.recipe.servings | jsonify }},
+      "ingredients": {% include catalog-list.json markdown=post.recipe.ingredients_markdown %},
+      "steps": {% include catalog-list.json markdown=post.recipe.directions_markdown %}
+      {% if meta.credit %}, "credit": {{ meta.credit | jsonify }}{% endif %}
+      {% if meta.summary %}, "summary": {{ meta.summary | jsonify }}{% endif %}
+      {% if meta.photo %}, "photo": {{ meta.photo | jsonify }}{% endif %}
+      {% if meta.stepIngredients %}, "stepIngredients": {{ meta.stepIngredients | jsonify }}{% endif %}
+    }
+  {% endfor %}
+  ]
+}

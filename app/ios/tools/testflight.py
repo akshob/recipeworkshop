@@ -44,7 +44,87 @@ def read_plist(path):
     return plistlib.loads(Path(path).read_bytes())
 
 
-def check_app(app, expected, catalog=CATALOG):
+def parse_release_seed(payload):
+    """Reject ambiguous JSON, nonrelease envelopes and reserved fixture markers."""
+    require(isinstance(payload, bytes) and 0 < len(payload) <= 2_000_000,
+            "Release catalog must be a nonempty UTF-8 snapshot within the app size limit")
+
+    def unique_object(pairs):
+        result = {}
+        for key, value in pairs:
+            require(key not in result, "Duplicate JSON key in release catalog")
+            result[key] = value
+        return result
+
+    def invalid_constant(_):
+        raise ValueError("Nonstandard JSON constant in release catalog")
+
+    seed = json.loads(payload.decode("utf-8"), object_pairs_hook=unique_object,
+                      parse_constant=invalid_constant)
+    require(isinstance(seed, dict) and set(seed) == {"version", "revision", "recipes"},
+            "Unexpected release catalog fields")
+    require(type(seed["version"]) is int and seed["version"] == 1
+            and type(seed["revision"]) is int and seed["revision"] > 0,
+            "Invalid release catalog version or revision")
+    require(isinstance(seed["recipes"], list) and bool(seed["recipes"]),
+            "Release catalog must contain published recipes")
+    ids = set()
+    for recipe in seed["recipes"]:
+        require(isinstance(recipe, dict) and isinstance(recipe.get("id"), str)
+                and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", recipe["id"]),
+                "Invalid release recipe ID")
+        require(recipe["id"] not in ids, "Duplicate release recipe ID")
+        ids.add(recipe["id"])
+
+    def no_fixture_markers(value):
+        if isinstance(value, str):
+            require(
+                not re.search(r"(?<![a-z0-9])(?:demo|synthetic)(?![a-z0-9])", value, re.I)
+                and not any(marker in value.casefold() for marker in (
+                    "recipeworkshop_ui_test_", "--ui-testing", "not approved recipes",
+                    "not approved for publication",
+                )),
+                "Demo/test marker in release catalog",
+            )
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                no_fixture_markers(key)
+                no_fixture_markers(item)
+        elif isinstance(value, list):
+            for item in value:
+                no_fixture_markers(item)
+
+    no_fixture_markers(seed)
+    return seed
+
+
+def export_release_seed(revision):
+    """Use this interpreter/dependencies, the checkout's exporter and current posts."""
+    try:
+        return subprocess.check_output(
+            [sys.executable, str(ROOT / "app/shared/export_catalog.py"), "--revision", str(revision)],
+            cwd=ROOT, env=validation_env(), stderr=subprocess.PIPE, timeout=60,
+        )
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        raise ValueError(
+            "Published-post export failed; install app/shared/requirements.txt with this Python "
+            "and check export_catalog.py --revision N"
+        ) from None
+
+
+def release_seed(catalog=None):
+    """Prove byte-exact, nonempty deterministic export parity; never rewrite a seed."""
+    payload = Path(catalog if catalog is not None else CATALOG).read_bytes()
+    seed = parse_release_seed(payload)
+    first = export_release_seed(seed["revision"])
+    second = export_release_seed(seed["revision"])
+    require(first == second, "Published-post catalog export is not deterministic")
+    require(payload == first,
+            "Release seed differs from the current published-post export at its revision")
+    return payload
+
+
+def check_app(app, expected, catalog=None):
     app = Path(app)
     info = read_plist(app / "Info.plist")
     for field, key in (
@@ -55,15 +135,13 @@ def check_app(app, expected, catalog=CATALOG):
     require(info.get("CFBundlePackageType") == "APPL", "Expected an application")
     require(info.get("ITSAppUsesNonExemptEncryption") is False, "Export compliance changed")
     bundled = (app / "catalog.json").read_bytes()
-    require(bundled == catalog.read_bytes(), "Bundled catalog differs from source")
-    seed = json.loads(bundled)
-    require(
-        seed.get("version") == 1 and type(seed.get("revision")) is int
-        and seed["revision"] > 0 and seed.get("recipes") == [],
-        "Only the empty-catalog internal beta is approved",
-    )
+    require(bundled == release_seed(catalog), "Bundled catalog differs from the proven source seed")
     for path in app.rglob("*"):
         require(not path.is_symlink(), "Unexpected symlink in application")
+        # The current resource contract ships exactly one JSON/catalog snapshot.
+        if "catalog" in path.name.casefold() or ".json" in path.name.casefold():
+            require(path == app / "catalog.json" and path.is_file(),
+                    "Extra JSON/catalog snapshot in application")
         require(
             "demo" not in path.name.lower()
             and path.suffix not in (".xctest", ".xcarchive", ".p8"),
@@ -121,6 +199,7 @@ def build_number(env):
 
 def archive(args):
     # No Apple auth, keychain access, signing, provisioning or tool installation here.
+    catalog = release_seed()  # Fail before native work if posts/dependencies/seed are not proven.
     require(text("xcodegen", "--version") == "Version: 2.46.0", "XcodeGen 2.46.0 required")
     require(text("xcodebuild", "-version") == "Xcode 27.2\nBuild version 27B52", "Xcode 27.2 required")
     bundle_id = args.bundle_id or os.environ.get("IOS_BUNDLE_ID", "local.recipeworkshop.prototype")
@@ -137,7 +216,7 @@ def archive(args):
         sha=None if args.unsigned_snapshot else text("git", "-C", ROOT, "rev-parse", "HEAD"),
         source_kind="unsigned-snapshot" if args.unsigned_snapshot else "git",
         build=build, version=version(), bundle_id=bundle_id,
-        catalog_sha256=hashlib.sha256(CATALOG.read_bytes()).hexdigest(),
+        catalog_sha256=hashlib.sha256(catalog).hexdigest(),
         run_id=os.environ.get("GITHUB_RUN_ID", ""),
         run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT", ""),
     )
@@ -269,7 +348,7 @@ def gated(expected):
             and not expected["bundle_id"].startswith("local."), "Invalid distribution bundle ID")
     # Signing never consumes a developer's uncommitted inputs.
     changes = text("git", "-C", ROOT, "status", "--porcelain", "--untracked-files=normal",
-                   "--", "app/ios", "app/ios-core", "app/shared", "ci", ".github")
+                   "--", "app/ios", "app/ios-core", "app/shared", "_posts", "ci", ".github")
     require(not changes, "Release inputs differ from the immutable checkout")
     return guard.verify(repo, expected["sha"])
 

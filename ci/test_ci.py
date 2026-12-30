@@ -117,7 +117,9 @@ class RoutingTests(unittest.TestCase):
     def test_site_worker_and_content_do_not_build_native(self):
         self.assertEqual(self.lanes(["css/style.scss"]), {"website"})
         self.assertEqual(self.lanes(["app/worker/package-lock.json"]), {"worker"})
-        self.assertEqual(self.lanes(["_posts/recipe.md"]), {"website", "catalog"})
+        for path in ("_posts/recipe.md", "catalog/v1/recipes.json", "_includes/catalog-list.json"):
+            self.assertEqual(self.lanes([path]), {"website", "catalog"})
+        self.assertIn("website", self.lanes(["app/shared/export_catalog.py"]))
 
     def test_full_even_for_docs_or_no_diff(self):
         for paths in ([], ["README.md"], ["app/worker/index.js"]):

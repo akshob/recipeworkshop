@@ -3,6 +3,8 @@ import datetime
 import json
 from pathlib import Path
 import plistlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +15,185 @@ from test_ci import load
 
 tf = load("testflight", "app/ios/tools/testflight.py")
 asc = load("asc_processing", "app/ios/tools/asc_processing.py")
+
+POST = """---
+title: Published example
+app_catalog:
+  approved: true
+  id: POST_ID
+  role: main
+  meals: [lunch]
+  minutes: 20
+  diets: [vegan]
+  credit: Example contributor
+recipe:
+  servings: 2 servings
+  ingredients_markdown: |
+    * Reviewed ingredient
+  directions_markdown: |
+    1. Reviewed step
+---
+Published website introduction.
+"""
+
+
+def snapshot(value):
+    return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+class PublishedSeedTests(unittest.TestCase):
+    """Run the real exporter only against isolated posts, never the live release seed."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.posts = self.root / "_posts"
+        self.posts.mkdir()
+        shared = self.root / "app/shared"
+        shared.mkdir(parents=True)
+        shutil.copyfile(tf.ROOT / "app/shared/export_catalog.py", shared / "export_catalog.py")
+        for index in range(5):
+            (self.posts / f"2020-01-0{index + 1}-example.md").write_text(
+                POST.replace("POST_ID", f"published-{index + 1}"), encoding="utf-8"
+            )
+        self.catalog = shared / "catalog.json"
+        for name, value in (("ROOT", self.root), ("CATALOG", self.catalog)):
+            patcher = patch.object(tf, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.approved = tf.export_release_seed(2)
+        self.catalog.write_bytes(self.approved)
+
+    def test_nonempty_release_equals_current_fixture_posts_and_preserves_credit(self):
+        self.assertEqual(tf.release_seed(), self.approved)
+        seed = tf.parse_release_seed(self.approved)
+        self.assertEqual(seed["revision"], 2)
+        self.assertEqual(len(seed["recipes"]), 5)
+        self.assertTrue(all(recipe["credit"] == "Example contributor" for recipe in seed["recipes"]))
+
+    def test_uses_seed_revision_not_a_hardcoded_release_or_recipe_count(self):
+        self.catalog.write_bytes(tf.export_release_seed(7))
+        self.assertEqual(tf.parse_release_seed(tf.release_seed())["revision"], 7)
+        (self.posts / "2020-01-05-example.md").unlink()
+        self.catalog.write_bytes(tf.export_release_seed(8))
+        self.assertEqual(len(tf.parse_release_seed(tf.release_seed())["recipes"]), 4)
+
+    def test_post_only_change_passes_this_test_but_blocks_a_stale_seed_at_release(self):
+        # CI must not compare the live site's evolving posts to its last release snapshot.
+        original_seed = self.catalog.read_bytes()
+        post = self.posts / "2020-01-01-example.md"
+        post.write_text(post.read_text().replace("minutes: 20", "minutes: 21"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "current published-post export"):
+            tf.release_seed()
+        post.write_text(POST.replace("POST_ID", "published-1"), encoding="utf-8")
+        (self.posts / "2020-02-01-newly-published.md").write_text(
+            POST.replace("POST_ID", "newly-published"), encoding="utf-8"
+        )
+        with self.assertRaisesRegex(ValueError, "current published-post export"):
+            tf.release_seed()
+        self.assertEqual(self.catalog.read_bytes(), original_seed)  # No automatic seed rewrite.
+
+    def test_missing_published_post_or_invalid_metadata_blocks_release(self):
+        post = self.posts / "2020-01-01-example.md"
+        post.unlink()
+        with self.assertRaises(ValueError):
+            tf.release_seed()
+        post.write_text(POST.replace("POST_ID", "published-1").replace("minutes: 20", "minutes: 0"))
+        with self.assertRaisesRegex(ValueError, "export failed"):
+            tf.release_seed()
+
+    def test_unpublished_post_is_not_part_of_the_release_export(self):
+        (self.posts / "2020-02-01-unpublished.md").write_text(
+            POST.replace("POST_ID", "unpublished").replace("---\n", "---\npublished: false\n", 1),
+            encoding="utf-8",
+        )
+        self.assertEqual(tf.release_seed(), self.approved)
+
+    def test_nondeterminism_extra_recipe_fields_and_reformatted_snapshots_rejected(self):
+        with patch.object(tf, "export_release_seed", side_effect=[self.approved, self.approved + b"\n"]):
+            with self.assertRaisesRegex(ValueError, "not deterministic"):
+                tf.release_seed()
+        seed = json.loads(self.approved)
+        changes = [
+            seed | {"recipes": seed["recipes"][:-1]},
+            seed | {"recipes": seed["recipes"] + [seed["recipes"][0] | {"id": "unpublished"}]},
+            seed | {"recipes": [seed["recipes"][0] | {"extra": "unreviewed"}, *seed["recipes"][1:]]},
+        ]
+        for changed in changes:
+            self.catalog.write_bytes(snapshot(changed))
+            with self.assertRaises(ValueError):
+                tf.release_seed()
+        self.catalog.write_bytes(json.dumps(seed, separators=(",", ":")).encode())
+        with self.assertRaises(ValueError):
+            tf.release_seed()
+
+    def test_malformed_ambiguous_empty_or_extra_snapshots_rejected_before_export(self):
+        seed = json.loads(self.approved)
+        values = [
+            None, [], {}, seed | {"version": True}, seed | {"version": 1.0},
+            seed | {"version": 2}, seed | {"revision": True}, seed | {"revision": "2"},
+            seed | {"revision": 0}, seed | {"revision": -1}, seed | {"recipes": []},
+            seed | {"recipes": {}}, seed | {"recipes": [None]},
+            seed | {"recipes": [{"id": 1}]}, seed | {"recipes": [{"title": "Missing ID"}]},
+            seed | {"recipes": [seed["recipes"][0], seed["recipes"][0]]},
+            seed | {"extra_snapshot": {"recipes": []}},
+        ]
+        malformed = [b"", b"{", b" " * 2_000_001, self.approved.decode().encode("utf-16"),
+                     b'{"version":1,"version":1,"revision":2,"recipes":[]}',
+                     self.approved.replace(b'"minutes": 20', b'"minutes": NaN', 1),
+                     self.approved.replace(b'"minutes": 20', b'"minutes": Infinity', 1),
+                     self.approved.replace(b'"id": "published-1"', b'"id":"x","id":"published-1"', 1)]
+        for value in [snapshot(value) for value in values] + malformed:
+            with self.subTest(payload=value[:100]):
+                self.catalog.write_bytes(value)
+                with patch.object(tf, "export_release_seed") as exporter:
+                    with self.assertRaises(ValueError):
+                        tf.release_seed()
+                    exporter.assert_not_called()
+
+    def test_demo_ids_and_markers_rejected_even_if_exporter_matches_them(self):
+        seed = json.loads(self.approved)
+        for key, marker in (
+            ("id", "demo-rice"), ("id", "published-demo"), ("id", "synthetic-example"),
+            ("title", "Published example (DEMO)"), ("summary", "Synthetic demo recipes"),
+            ("summary", "Not approved for publication"), ("summary", "--demo-catalog"),
+            ("summary", "catalog.demo.json"), ("summary", "--ui-testing"),
+            ("summary", "RECIPEWORKSHOP_UI_TEST_CATALOG"),
+            ("summary", "RECIPEWORKSHOP_UI_TEST_SESSION"), ("demo", True),
+        ):
+            payload = snapshot(seed | {"recipes": [seed["recipes"][0] | {key: marker}]})
+            self.catalog.write_bytes(payload)
+            with patch.object(tf, "export_release_seed", return_value=payload):
+                with self.assertRaisesRegex(ValueError, "Demo/test marker"):
+                    tf.release_seed()
+
+    def test_exporter_subprocess_is_pinned_to_fixture_root_revision_and_sanitized_env(self):
+        with patch.dict(tf.os.environ, {
+            "ASC_KEY_P8": "untrusted-key", "ASC_KEY_PATH": "/private/key.p8",
+            "GH_TOKEN": "token", "GITHUB_TOKEN": "token",
+        }):
+            with patch.object(tf.subprocess, "check_output", return_value=self.approved) as exporter:
+                self.assertEqual(tf.release_seed(), self.approved)
+        self.assertEqual(exporter.call_count, 2)
+        for call in exporter.call_args_list:
+            self.assertEqual(call.args[0], [
+                sys.executable, str(self.root / "app/shared/export_catalog.py"), "--revision", "2"
+            ])
+            self.assertEqual(call.kwargs["cwd"], self.root)
+            self.assertEqual(call.kwargs["timeout"], 60)
+            for secret in ("ASC_KEY_P8", "ASC_KEY_PATH", "GH_TOKEN", "GITHUB_TOKEN"):
+                self.assertNotIn(secret, call.kwargs["env"])
+
+    def test_failed_or_timed_out_export_cannot_bypass_validation_or_leak_stderr(self):
+        for error in (
+            subprocess.CalledProcessError(1, ["python"], stderr=b"untrusted-secret"),
+            subprocess.TimeoutExpired(["python"], 60, stderr=b"untrusted-secret"),
+        ):
+            with patch.object(tf.subprocess, "check_output", side_effect=error):
+                with self.assertRaises(ValueError) as failure:
+                    tf.release_seed()
+                self.assertIn("app/shared/requirements.txt", str(failure.exception))
+                self.assertNotIn("untrusted-secret", str(failure.exception))
 
 
 class ArchiveTests(unittest.TestCase):
@@ -32,7 +213,20 @@ class ArchiveTests(unittest.TestCase):
             }},
         )
         self.catalog = self.root / "catalog.json"
-        self.catalog.write_text('{"version":1,"revision":1,"recipes":[]}')
+        # Fixed fixture export for bundle/identity tests; the real CLI is exercised above.
+        self.approved = snapshot({"version": 1, "revision": 2, "recipes": [{
+            "id": "published-example", "title": "Published example", "role": "main",
+            "meals": ["lunch"], "minutes": 20, "servings": "2 servings",
+            "ingredients": ["Reviewed ingredient"], "steps": ["Reviewed step"],
+            "diets": ["vegan"], "credit": "Example contributor",
+        }]})
+        self.catalog.write_bytes(self.approved)
+        catalog_patch = patch.object(tf, "CATALOG", self.catalog)
+        catalog_patch.start()
+        self.addCleanup(catalog_patch.stop)
+        export_patch = patch.object(tf, "export_release_seed", return_value=self.approved)
+        self.exporter = export_patch.start()
+        self.addCleanup(export_patch.stop)
         self.write_app()
 
     def write_app(self):
@@ -43,7 +237,7 @@ class ArchiveTests(unittest.TestCase):
         (self.app / "Assets.car").write_bytes(b"compiled-test-assets")
         (self.app / "AppIcon60x60@2x.png").write_bytes(b"test-icon")
 
-    def test_empty_app_and_identity_checks(self):
+    def test_nonempty_published_app_and_identity_checks(self):
         tf.check_app(self.app, self.expected, self.catalog)
         for field in ("CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString"):
             altered = self.info | {field: "wrong"}
@@ -68,6 +262,7 @@ class ArchiveTests(unittest.TestCase):
     def test_catalog_parity_nonempty_and_version(self):
         for value in (
             {"version": 1, "revision": 1, "recipes": [{"id": "not-approved"}]},
+            {"version": 1, "revision": 2, "recipes": []},
             {"version": 2, "revision": 1, "recipes": []},
             {"version": 1, "revision": True, "recipes": []},
         ):
@@ -75,11 +270,46 @@ class ArchiveTests(unittest.TestCase):
             self.write_app()
             with self.assertRaises(ValueError):
                 tf.check_app(self.app, self.expected, self.catalog)
-        self.catalog.write_text('{"version":1,"revision":1,"recipes":[]}')
+        self.catalog.write_bytes(self.approved)
         self.write_app()
         (self.app / "catalog.json").write_text("{}")
         with self.assertRaises(ValueError):
             tf.check_app(self.app, self.expected, self.catalog)
+
+    def test_extra_or_malformed_catalog_snapshots_in_app_and_ipa_are_rejected(self):
+        for name in ("extra.json", "Nested/catalog.json", "catalog.backup", "catalog.json.bak"):
+            path = self.app / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b'{"malformed snapshot"')
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, "Extra JSON/catalog snapshot"):
+                    tf.check_app(self.app, self.expected, self.catalog)
+                with patch.object(tf, "run") as sign, patch.object(tf.subprocess, "check_output") as inspect:
+                    with self.assertRaises(ValueError):
+                        tf.inspect_signed(self.app, self.expected, "ABCDEFGHIJ")
+                    sign.assert_not_called()
+                    inspect.assert_not_called()
+            path.unlink()
+
+    def test_archive_and_signed_ipa_keep_exact_seed_bytes_not_just_equivalent_json(self):
+        (self.app / "catalog.json").write_bytes(self.approved + b"\n")
+        self.assertEqual(json.loads((self.app / "catalog.json").read_bytes()), json.loads(self.approved))
+        with self.assertRaisesRegex(ValueError, "differs from the proven source seed"):
+            tf.check_app(self.app, self.expected, self.catalog)
+        with patch.object(tf, "run") as verify:
+            with self.assertRaisesRegex(ValueError, "differs from the proven source seed"):
+                tf.inspect_signed(self.app, self.expected, "ABCDEFGHIJ")
+            verify.assert_not_called()
+
+    def test_invalid_seed_blocks_before_any_native_work(self):
+        self.catalog.write_bytes(snapshot({"version": 1, "revision": 2, "recipes": []}))
+        args = argparse.Namespace(work=self.root / "new", unsigned_snapshot=True,
+                                  bundle_id=None, build_number="1.0.1")
+        with patch.object(tf, "text") as native_probe, patch.object(tf, "run") as build:
+            with self.assertRaises(ValueError):
+                tf.archive(args)
+            native_probe.assert_not_called()
+            build.assert_not_called()
 
     def test_unsigned_archive_does_not_read_credentials_or_sign(self):
         work = self.root / "work"
@@ -106,6 +336,10 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(any("authentication" in str(arg) for arg in command))
         self.assertEqual(json.loads((work / "candidate.json").read_text())["bundle_id"],
                          "local.recipeworkshop.prototype")
+        self.assertEqual(
+            json.loads((work / "candidate.json").read_text())["catalog_sha256"],
+            tf.hashlib.sha256(self.approved).hexdigest(),
+        )
 
     def test_explicit_unsigned_snapshot_never_needs_git_or_claims_sha(self):
         work = self.root / "snapshot"
@@ -193,6 +427,21 @@ class ArchiveTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         tf.upload(self.root)
                     run.assert_not_called()
+
+    def test_hosted_gate_includes_published_posts_in_clean_checkout_inputs(self):
+        expected = self.expected | {
+            "sha": "a" * 40, "source_kind": "git", "run_id": "1", "run_attempt": "1"
+        }
+        env = dict(GITHUB_ACTIONS="true", GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1",
+                   IOS_BUNDLE_ID=self.expected["bundle_id"])
+        with patch.dict(tf.os.environ, env), patch.object(tf, "release_guard") as load_guard:
+            load_guard.return_value.verify.return_value = "ci-url"
+            with patch.object(tf, "text", return_value="") as status:
+                self.assertEqual(tf.gated(expected), "ci-url")
+                self.assertIn("_posts", status.call_args.args)
+            with patch.object(tf, "text", return_value=" M _posts/example.md"):
+                with self.assertRaises(ValueError):
+                    tf.gated(expected)
 
     def test_mac_gate_requires_owner_clean_current_main_and_real_ci_evidence(self):
         sha = 'a' * 40

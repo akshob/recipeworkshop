@@ -29,11 +29,9 @@ val prepareCatalog by tasks.registering(Copy::class) {
 val demoCatalog = rootProject.file("../shared/catalog.demo.json")
 val demoAssets = layout.buildDirectory.dir("generated/demoAssets")
 val prepareDemoCatalog by tasks.registering(Copy::class) {
-    val shared = rootProject.file("../shared/catalog.json")
     from(provider {
         when {
             demoCatalog.isFile -> demoCatalog
-            shared.isFile -> shared
             else -> file("src/main/catalog/catalog.json")
         }
     })
@@ -98,6 +96,7 @@ tasks.withType<Test>().configureEach {
     systemProperty("robolectric.offline", "true")
     systemProperty("robolectric.usePreinstrumentedJars", "true")
     systemProperty("robolectric.dependency.dir", robolectricSdkDirectory.get().asFile.absolutePath)
+    systemProperty("recipeworkshop.releaseCatalog", catalogAssets.get().file("catalog.json").asFile.absolutePath)
     providers.gradleProperty("localWorkerTestUrl").orNull?.let {
         systemProperty("recipeworkshop.localWorker", it)
     }
@@ -116,6 +115,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("androidx.window:window:1.3.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.14.1")
     testImplementation("androidx.compose.ui:ui-test-junit4")

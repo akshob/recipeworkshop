@@ -14,6 +14,10 @@ struct TodayView: View {
         store.catalog.map { store.state.filters.today(in: $0, at: date) } ?? []
     }
 
+    private var fallback: [Recipe] {
+        store.catalog.map { store.state.filters.otherDishesAndPantry(in: $0, at: date) } ?? []
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
@@ -48,6 +52,17 @@ struct TodayView: View {
                     }
                 } else {
                     emptyState
+                    if !fallback.isEmpty {
+                        VStack(alignment: .leading, spacing: 16) {
+                            SectionEyebrow(text: "Other dishes & pantry")
+                                .accessibilityIdentifier("today.other-recipes")
+                            Text("Not \(store.state.filters.meal(at: date).title.lowercased()) matches. These recipes still meet your time and dietary filters.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            fallbackSection("Other dishes", recipes: fallback.filter { $0.role != "pantry" })
+                            fallbackSection("Pantry staples", recipes: fallback.filter { $0.role == "pantry" })
+                        }
+                    }
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     Text("South Indian vegetarian recipes")
@@ -67,15 +82,26 @@ struct TodayView: View {
                         .frame(minHeight: 44)
                     }
                 }
-                if store.state.cooking != nil {
-                    SavedContinuity(store: store, resume: resume, write: write)
-                }
+                SavedContinuity(store: store, resume: resume, write: write)
             }
             .padding(20)
             .frame(maxWidth: 1100, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .background(WorkshopTheme.paper)
+    }
+
+    @ViewBuilder
+    private func fallbackSection(_ title: String, recipes: [Recipe]) -> some View {
+        if !recipes.isEmpty {
+            SectionEyebrow(text: title)
+            ForEach(recipes) { recipe in
+                RecipeRow(
+                    recipe: recipe, isSaved: store.state.favorites[recipe.id] != nil,
+                    open: { store.select(recipe) }, save: { store.toggleFavorite(recipe) }
+                )
+            }
+        }
     }
 
     private var mealHeading: some View {

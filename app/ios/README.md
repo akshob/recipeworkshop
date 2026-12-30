@@ -2,8 +2,9 @@
 
 Native SwiftUI v1, deployment minimum **iOS 17**. The project is described by
 `project.yml` (XcodeGen); the only package dependency is the local
-`../ios-core` library, `RecipeCore`. No account, production service, or analytics SDK is
-included. The internal TestFlight workflow requires owner setup before upload.
+`../ios-core` library, `RecipeCore`. No account or analytics SDK is required.
+The only live service is the website's read-only recipe feed. The internal
+TestFlight workflow requires owner setup before upload.
 
 ## Internal TestFlight
 
@@ -13,12 +14,13 @@ confirms never acquired a runner is reported as unavailable. That does not
 count as a test pass or prevent internal delivery. A real test failure,
 timeout after runner pickup, manual cancellation, skipped job, missing
 evidence, ancestor, PR-only run or developer archive does not qualify. The owner
-must start the workflow and any reruns. The current lane accepts only an
-empty catalog, and sets Apple's `testFlightInternalTestingOnly` option.
+must start the workflow and any reruns. The release snapshot must match the
+published recipe export. Apple's `testFlightInternalTestingOnly` option remains set.
 
 ### Unsigned preflight on a Mac
 
-With Xcode 27.2 and XcodeGen 2.46.0, from the repository root:
+With Xcode 27.2, XcodeGen 2.46.0 and the Python dependencies from
+`app/shared/requirements.txt`, from the repository root:
 
 ```sh
 work=$(mktemp -d)/candidate
@@ -54,7 +56,7 @@ a trusted Mac, **never** on PR input or as a public self-hosted runner.
 
 Use a fresh checkout of `akshob/recipeworkshop` at the approved `main` SHA,
 Xcode 27.2, XcodeGen 2.46.0, `age`, `gh` authenticated as the repository owner
-and a Python environment with `app/ios/tools/requirements-testflight.txt`.
+and Python dependencies in `app/ios/tools/requirements-testflight.txt` and `app/shared/requirements.txt`.
 Supply the four release variables above, `ASC_KEY_ID`, `ASC_ISSUER_ID` and
 `ASC_KEY_PATH` (absolute path to an owner-only `.p8` file outside the repo).
 Do not export `ASC_KEY_P8` on this path. Set `APPROVED_SHA` to the full
@@ -152,7 +154,7 @@ not evidence that Xcode was run here.
 - Favorites retain unavailable recipe names after catalog changes. An active
   cooking session and selected recipe keep snapshots rather than changing
   underneath the cook.
-- The empty beta offers **Write a recipe**, without fabricated catalog entries.
+- **Write a recipe** remains available with or without catalog matches.
   Contribution fields save on-device. Compact editing has an explicit Preview;
   expanded editing shows a live preview beside the fields. Review separates
   optional private contact/credit from required publication permission.
@@ -174,12 +176,14 @@ Support, excluded from backup, with iOS file protection until first unlock.
 This is not an encrypted vault. Storage errors remain visible; an unreadable
 state file is not silently overwritten. Settings offers an explicit reset.
 
-## Rights gate and synthetic demonstrations
+## Published recipes and synthetic demonstrations
 
-The ordinary seed is intentionally empty pending editorial, dietary and
-redistribution approval. The UI displays honest empty states. It does not
-scrape website recipes, copy design-board recipe text, infer rights from the
-website license, or invent entries to fill Today.
+The [website export](../README.md#website-catalog) is bundled for offline use.
+An empty meal shows separately labeled alternatives, not invented meal matches.
+Normal installs fetch `https://recipeworkshop.in/catalog/v1/recipes.json` on
+launch or foreground at most once every six hours, or manually from Explore.
+Requests are read-only. The app never sends drafts or diagnostics to that URL.
+Edits to recipe posts reach installed apps without an app release.
 
 For a **Debug simulator only**, after installing/running the app once,
 copy the separately maintained `../shared/catalog.demo.json` into its
@@ -214,8 +218,8 @@ does not start it. Use synthetic submission/contact data for testing.
 Configuration rejects HTTPS, non-loopback hosts, hostnames (including
 `localhost`), missing/invalid ports, credentials, paths, queries and fragments.
 Both transports reject redirects. ATS permits HTTP only for the loopback
-address, not arbitrary remote loads. **Release UI has no endpoint
-configuration and its effective service endpoint is always nil.**
+address, not arbitrary remote loads. **Release UI cannot configure a submission
+or diagnostics endpoint.** The fixed HTTPS recipe feed is independent.
 
 On a physical iPhone, `127.0.0.1` means that phone, not this Linux host or
 the Mac. No forwarding, SSH, remote endpoint or production configuration
@@ -225,8 +229,7 @@ has been set up.
 most 2 MB with a timeout. The complete response must pass `Catalog.load`
 before the cache is atomically replaced. Older revisions and altered content
 under the same revision are rejected. Failure keeps the last good catalog,
-favorites and cooking snapshot. There is intentionally no automatic feed
-fetch while no production feed is approved.
+favorites and cooking snapshot.
 
 ## Duo and tabletop
 
@@ -276,7 +279,7 @@ Parsing alone does not type-check SwiftUI, UIKit or XCTest against the Apple SDK
 ### Native simulator coverage
 
 `BetaSmokeTests/testFirstLaunchDoesNotRequireAnAccountAndFiltersWork`
-uses the real empty catalog, instant meal selection, filter cancel/apply,
+uses the bundled website catalog, instant meal selection, filter cancel/apply,
 independent tabs and relaunch.
 
 `BetaSmokeTests/testPrivateDraftPreviewReviewAndRelaunchKeepSendingGated`
@@ -304,7 +307,7 @@ the application or Release bundle. Ordinary runs and the existing explicit
 demo-file workflow are unchanged.
 
 All four smokes use stable identifiers and keep named `XCTAttachment` screenshots
-for empty beta, filters, draft preview/review, privacy, recipe, guided
+for the cookbook, filters, draft preview/review, privacy, recipe, guided
 step, restored checklist, Saved resume and layout in the `.xcresult`.
 On an Xcode 27.2 Mac with XcodeGen 2.46.0 and both simulator runtimes,
 run each destination separately from the repository root:

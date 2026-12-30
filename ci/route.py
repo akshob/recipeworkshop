@@ -21,9 +21,11 @@ def route(paths, *, full=False):
             selected.update(("ios", "android", "catalog"))
             if path == "app/shared/catalog.demo.json":
                 selected.add("worker")
+            if path in ("app/shared/export_catalog.py", "app/shared/requirements.txt"):
+                selected.add("website")
         elif path.startswith("app/worker/"):
             selected.add("worker")
-        elif path.startswith("_posts/"):
+        elif path.startswith(("_posts/", "catalog/")) or path == "_includes/catalog-list.json":
             selected.update(("website", "catalog"))
         elif path.startswith("app/"):
             selected.update(("ios", "android", "catalog", "worker"))

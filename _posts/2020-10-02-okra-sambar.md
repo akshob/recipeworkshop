@@ -1,6 +1,9 @@
 ---
 date: 2020-10-02
 title: Okra Sambar
+app_catalog:
+  role: main
+  meals: [lunch, dinner]
 categories:
   - Variants
 featured_image: /images/sujeeth-potla-bSi0O6a4rn0-unsplash.jpg

@@ -7,6 +7,10 @@ import kotlinx.serialization.encodeToString
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
+import java.util.concurrent.TimeUnit
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 interface SubmissionTransport {
     suspend fun send(request: SubmissionRequest): Receipt
@@ -44,6 +48,55 @@ class LoopbackSubmissionTransport(url: String) : SubmissionTransport {
 
 interface CatalogTransport {
     suspend fun fetch(): String
+}
+
+/** The only live endpoint: a fixed, anonymous, read-only approved catalog. */
+class ApprovedCatalogTransport internal constructor(
+    private val calls: Call.Factory = catalogHttpClient(),
+) : CatalogTransport {
+    companion object {
+        const val URL = "https://recipeworkshop.in/catalog/v1/recipes.json"
+        const val MAX_BYTES = 2_000_000
+
+        internal fun catalogHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(15, TimeUnit.SECONDS)
+            .addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                // Reject before OkHttp can perform status-driven follow-ups
+                // (for example 503 + Retry-After: 0), not just redirects.
+                if (response.code != 200) {
+                    response.close()
+                    error("Catalog request was not accepted.")
+                }
+                response
+            }
+            .build()
+    }
+
+    override suspend fun fetch(): String = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(URL).get().header("Accept", "application/json").build()
+        calls.newCall(request).execute().use { response ->
+            check(response.code == 200) { "Catalog request was not accepted." }
+            val body = checkNotNull(response.body) { "Catalog response is missing." }
+            check(body.contentLength() <= MAX_BYTES) { "Catalog response is too large." }
+            val bytes = ByteArrayOutputStream()
+            body.byteStream().use { input ->
+                val chunk = ByteArray(8_192)
+                while (true) {
+                    val count = input.read(chunk)
+                    if (count < 0) break
+                    check(bytes.size() + count <= MAX_BYTES) { "Catalog response is too large." }
+                    bytes.write(chunk, 0, count)
+                }
+            }
+            bytes.toString(Charsets.UTF_8.name())
+        }
+    }
 }
 
 class LoopbackCatalogTransport(url: String) : CatalogTransport {

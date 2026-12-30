@@ -1,6 +1,8 @@
 ---
 date: 2020-09-15
 title: Sambar Powder
+app_catalog:
+  role: pantry
 categories:
   - Essentials
 featured_image: /images/marion-botella-uaHShoIDGeo-unsplash.jpg

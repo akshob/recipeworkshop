@@ -15,11 +15,9 @@ final class BetaSmokeTests: XCTestCase {
 
         let meal = app.buttons["today.meal"]
         XCTAssertTrue(meal.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts["Your cookbook starts here."].exists)
-        screenshot(app, "01-empty-beta-light")
-
         chooseMeal("Breakfast", in: app)
         XCTAssertTrue((meal.value as? String)?.contains("Breakfast") == true)
+        screenshot(app, "01-approved-catalog-light")
         let filters = app.buttons["shelf.filters"]
         filters.tap()
         XCTAssertTrue(app.buttons["filter.time.15"].waitForExistence(timeout: 5))
@@ -33,8 +31,34 @@ final class BetaSmokeTests: XCTestCase {
         XCTAssertEqual(filters.value as? String, "1 active filters")
 
         tapShelf("Explore", in: app)
-        XCTAssertTrue(app.textFields["explore.search"].waitForExistence(timeout: 5))
+        let search = app.textFields["explore.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["shelf.filters"].value as? String, "0 active filters")
+        XCTAssertFalse(app.buttons["catalog.refresh"].isEnabled, "UI-test sessions stay offline")
+        let recipes = [
+            ("pepper-rasam", "Pepper Rasam"), ("okra-sambar", "Okra Sambar"),
+            ("rasam-powder", "Rasam Powder"), ("sambar-powder", "Sambar Powder"),
+            ("chutney-powder", "Chutney Powder")
+        ]
+        for (id, title) in recipes {
+            let open = app.buttons["recipe.open.\(id)"]
+            XCTAssertTrue(open.exists, "The bundled \(title) is available in Explore")
+            XCTAssertTrue(open.label.contains(title))
+        }
+        screenshot(app, "approved-explore-recipes")
+        let pepper = app.buttons["recipe.open.pepper-rasam"]
+        reveal(pepper, in: app)
+        pepper.tap()
+        XCTAssertTrue(app.staticTexts["Pepper Rasam"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["recipe.ingredient.0"].exists)
+        XCTAssertTrue(app.staticTexts["recipe.method"].exists)
+        XCTAssertTrue(app.buttons["recipe.cook"].isEnabled)
+        XCTAssertFalse(shelfControl("Explore", in: app).exists)
+        let credit = app.staticTexts["recipe.credit"]
+        XCTAssertTrue(credit.exists)
+        XCTAssertTrue(credit.label.contains("Soumya Roopkumar"))
+        screenshot(app, "approved-pepper-rasam-credit")
+        app.buttons["recipe.close"].tap()
         tapShelf("Saved", in: app)
         XCTAssertTrue(app.textFields["saved.search"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["shelf.filters"].value as? String, "0 active filters")
@@ -53,9 +77,7 @@ final class BetaSmokeTests: XCTestCase {
         let app = isolatedApp(style: "Light")
         app.launch()
         XCTAssertTrue(app.buttons["today.meal"].waitForExistence(timeout: 15))
-        let write = app.buttons["empty.write"]
-        reveal(write, in: app)
-        write.tap()
+        openDraft(in: app)
         let title = app.descendants(matching: .any).matching(identifier: "draft.title").firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["draft.review"].isEnabled)
@@ -98,8 +120,7 @@ final class BetaSmokeTests: XCTestCase {
         app.terminate()
         app.launch()
         XCTAssertTrue(app.buttons["today.meal"].waitForExistence(timeout: 10))
-        reveal(write, in: app)
-        write.tap()
+        openDraft(in: app)
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertEqual(title.value as? String, "UI test draft only")
         app.buttons["draft.close"].tap()
@@ -122,6 +143,22 @@ final class BetaSmokeTests: XCTestCase {
         reveal(diagnostics, in: app)
         XCTAssertEqual(diagnostics.value as? String, "0", "Diagnostics are optional and default off")
         screenshot(app, "06-privacy-default-off")
+    }
+
+    @MainActor
+    func testEmptyCatalogFallbackStillOffersPrivateDraftOffline() {
+        let app = isolatedApp(style: "Light")
+        app.launchEnvironment["RECIPEWORKSHOP_UI_TEST_CATALOG"] = #"{"version":1,"revision":1,"recipes":[]}"#
+        app.launch()
+        XCTAssertTrue(app.buttons["today.meal"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Your cookbook starts here."].exists)
+        let write = app.buttons["empty.write"]
+        reveal(write, in: app)
+        write.tap()
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "draft.title").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["draft.review"].isEnabled)
+        screenshot(app, "empty-catalog-private-draft-offline")
+        app.buttons["draft.close"].tap()
     }
 
     @MainActor
@@ -245,6 +282,17 @@ final class BetaSmokeTests: XCTestCase {
         // New per-test state/cache; reuses only this session on relaunch.
         app.launchEnvironment["RECIPEWORKSHOP_UI_TEST_SESSION"] = UUID().uuidString
         return app
+    }
+
+    @MainActor
+    private func openDraft(in app: XCUIApplication) {
+        app.buttons["navigation.more"].tap()
+        let write = app.buttons["navigation.write"]
+        if write.waitForExistence(timeout: 2) {
+            write.tap()
+        } else {
+            app.buttons["Contribute a recipe"].tap()
+        }
     }
 
     @MainActor

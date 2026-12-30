@@ -22,6 +22,13 @@ struct RecipeFilters: Codable, Equatable {
         catalog.matching(meal: meal(at: date), limit: maximumMinutes, diets: diets)
     }
 
+    func otherDishesAndPantry(in catalog: Catalog, at date: Date) -> [Recipe] {
+        guard today(in: catalog, at: date).isEmpty else { return [] }
+        var fallback = self
+        fallback.manualMeal = nil
+        return fallback.browse(in: catalog)
+    }
+
     func browse(in catalog: Catalog) -> [Recipe] {
         catalog.recipes.filter { recipe in
             (manualMeal.map { recipe.meals.contains($0) } ?? true) &&
@@ -194,6 +201,7 @@ struct WorkshopState: Codable {
     var diagnostics = DiagnosticQueue()
     var localEndpoint = ""
     var lastReceipt: String?
+    var lastCatalogRefreshAttempt: Date?
 
     func checkedIngredients(for recipe: Recipe) -> Set<Int> {
         if cooking?.recipe == recipe { return cooking?.checkedIngredients ?? [] }

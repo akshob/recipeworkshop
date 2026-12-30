@@ -38,6 +38,7 @@ fun RecipeContent(state: AppState, fold: FoldingFeature?, change: ChangeState) {
         Text(recipe.title, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.semantics { heading() })
         Text(recipe.metadata())
         recipe.summary?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+        RecipeCredit(recipe)
         if (recipe.diets.isNotEmpty()) Text(recipe.diets.joinToString(" · ") { it.label() })
         if (state.viewingCookingRecipe && state.cookingFinished) Text("Cooking finished. Enjoy your meal.", style = MaterialTheme.typography.titleMedium)
         if (recipe.steps.isNotEmpty()) {

@@ -1,5 +1,173 @@
 {
   "version": 1,
-  "revision": 1,
-  "recipes": []
+  "revision": 2,
+  "recipes": [
+    {
+      "credit": "Soumya Roopkumar",
+      "diets": [],
+      "id": "pepper-rasam",
+      "meals": [
+        "lunch",
+        "dinner"
+      ],
+      "minutes": 30,
+      "role": "main",
+      "title": "Pepper Rasam",
+      "servings": "3 cups pepper rasam",
+      "ingredients": [
+        "1 tablespoon split white gram",
+        "1/2 tablespoon whole black pepper",
+        "1/2 cup grated coconut",
+        "1 teaspoon mustard",
+        "1/4 cup milk",
+        "Ghee",
+        "Water",
+        "Curry leaves",
+        "Salt"
+      ],
+      "steps": [
+        "Roast the white gram on low flame till it turns golden brown. Set aside.",
+        "Roast black pepper in ghee on low flame. Set aside.",
+        "Grind the roasted white gram and pepper with grated coconut in a mixer. Add water so that it turns into a thick paste.",
+        "Add the grinded mixture into a pan. Add water, curry leaves and salt. Boil the mixture.",
+        "Add milk in the end. Set aside.",
+        "Roast mustard seeds and 1tsp white gram and add it.",
+        "Pepper rasam is ready."
+      ]
+    },
+    {
+      "diets": [],
+      "id": "rasam-powder",
+      "meals": [],
+      "minutes": 30,
+      "role": "pantry",
+      "title": "Rasam Powder",
+      "servings": "2 cups rasam powder",
+      "ingredients": [
+        "1 cup coriander seeds",
+        "1/4 cup cumin seeds",
+        "1/4 cup whole black pepper",
+        "1/8 cup fenugreek seeds",
+        "1/8 cup mustard seeds",
+        "2 and 1/2 cups dried red chillis (break them into small chunks, and remove the calyx)",
+        "2 tablespoon grated dry coconut",
+        "1/4 cup curry leaves",
+        "1 teaspoon turmeric powder"
+      ],
+      "steps": [
+        "In a frying pan add one tablespoon oil.",
+        "Add coriander seeds, cumin seeds, whole black pepper, fenugreek seeds. Saute them using a spatula.",
+        "After two minutes add mustard seeds, grated dry coconut, curry leaves and turmeric powder.",
+        "Saute everything (except dried red chillis) till the coriander seeds turn golden brown. The mustard seeds will start to pop.",
+        "Set the sauted mixture into a plate.",
+        "Now saute the dried red chillis.",
+        "Set the sauted chillis into the plate with the previous mixture.",
+        "Let cool.",
+        "Grind the mixture.",
+        "Store the powder in an air tight container."
+      ]
+    },
+    {
+      "diets": [],
+      "id": "sambar-powder",
+      "meals": [],
+      "minutes": 30,
+      "role": "pantry",
+      "title": "Sambar Powder",
+      "servings": "2 cups sambar powder",
+      "ingredients": [
+        "1 cup coriander seeds",
+        "1/2 cup split white gram",
+        "2 pieces cinamon (each piece is about 1 inch long)",
+        "1/8 cup fenugreek seeds",
+        "1/8 cup mustard seeds",
+        "3 and 1/2 cups dried red chillis (break them into small chunks, and remove the calyx)",
+        "2 tablespoon grated dry coconut",
+        "1/4 cup curry leaves",
+        "1 teaspoon turmeric powder"
+      ],
+      "steps": [
+        "In a frying pan add one tablespoon oil.",
+        "Add coriander seeds, split white gram, cinamon, fenugreek seeds. Saute them using a spatula.",
+        "After two minutes add mustard seeds, grated dry coconut, curry leaves and turmeric powder.",
+        "Saute everything (except dried red chillis) till the coriander seeds turn golden brown. The mustard seeds will start to pop.",
+        "Set the sauted mixture into a plate.",
+        "Now saute the dried red chillis.",
+        "Set the sauted chillis into the plate with the previous mixture.",
+        "Let cool.",
+        "Grind the mixture.",
+        "Store the powder in an air tight container."
+      ]
+    },
+    {
+      "diets": [],
+      "id": "okra-sambar",
+      "meals": [
+        "lunch",
+        "dinner"
+      ],
+      "minutes": 50,
+      "role": "main",
+      "title": "Okra Sambar",
+      "servings": "4 cups sambar. Serves 2 people.",
+      "ingredients": [
+        "1/2 cup split pigeon peas",
+        "2 tablespoon oil",
+        "1 teaspoon turmeric powder",
+        "2 cup cut okra",
+        "1 tablespoon tamarind concentrate paste (or 1/4 cup raw tamarind)",
+        "2 tablespoon sambar powder",
+        "3/4 tablespoon salt",
+        "2 teaspoon mustard seeds",
+        "2 tablespoon grated coconut",
+        "1/4 cup curry leaves"
+      ],
+      "steps": [
+        "Add 1 and 1/2 cups of water to pigeon peas.",
+        "Add 1/2 tablespoon oil and 1/2 teaspoon turmeric powder.",
+        "Cook this in a pressure cooker or instant pot (do not add okra to this!).",
+        "While you wait for it cool down, cut the okra into small peices.",
+        "Add 1 tablespoon of oil and saute the okra, till the color of okra changes from bright green to dark green and it is no longer sticky.",
+        "Mix the tamarind concentrate with water and add it to the sauted okra. If you have raw tamarind, add hot water to it and make your own concentrate.",
+        "Add sambar powder and salt.",
+        "Once the mixture starts to boil, add the cooked pigeon peas, grated coconut and curry leaves.",
+        "Once this starts to boil, set aside.",
+        "Add 1/2 tablespoon into a pan. Add mustard seeds to it.",
+        "Once the mustards seeds start to pop, add this to the sambar.",
+        "Okra sambar is ready to be served."
+      ]
+    },
+    {
+      "diets": [],
+      "id": "chutney-powder",
+      "meals": [],
+      "minutes": 30,
+      "role": "pantry",
+      "title": "Chutney Powder",
+      "servings": "2 cups chutney powder",
+      "ingredients": [
+        "1 cup split chickpea lentils",
+        "1 cup split white gram",
+        "1/2 cup grated dry coconut",
+        "1/4 cup curry leaves",
+        "1/4 cup dried red chillis (break them into small chunks, and remove the calyx)",
+        "1 tablespoon salt",
+        "1 tablespoon dry tamarind",
+        "1 tablespoon powdered jaggery",
+        "1 teaspoon turmeric powder"
+      ],
+      "steps": [
+        "In a frying pan add one tablespoon oil.",
+        "Add split white gram, split chickpea lentils. Saute them using a spatula.",
+        "Wait till the split chickpeas turn golden brown, then add grated dry coconut, curry leaves and turmeric powder.",
+        "Saute everything (except dried red chillis) for another two minutes.",
+        "Set the sauted mixture into a plate.",
+        "Now saute the dried red chillis.",
+        "Set the sauted chillis into the plate with the previous mixture.",
+        "Let it cool. Add salt, powdered jaggery, dry tamarind.",
+        "Grind the mixture.",
+        "Store the powder in an air tight container."
+      ]
+    }
+  ]
 }

@@ -38,11 +38,15 @@ public struct Recipe: Codable, Identifiable, Equatable {
     public let steps: [String]
     public let diets: [Diet]
     public let summary: String?
+    public let credit: String?
     public let photo: String?
     public let stepIngredients: [[Int]]?
 
     fileprivate var hasValidDetails: Bool {
         if let summary, summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        if let credit, credit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return false
         }
         if let photo, photo.range(of: #"\Arecipe_[a-z0-9_]{1,64}\z"#, options: .regularExpression) == nil {
@@ -71,7 +75,7 @@ public struct Catalog: Codable, Equatable {
               Set(snapshot.recipes.map(\.id)).count == snapshot.recipes.count,
               snapshot.recipes.allSatisfy({ recipe in
                   recipe.hasValidDetails &&
-                  ["main", "accompaniment", "pantry"].contains(recipe.role) &&
+                  ["main", "dish", "accompaniment", "pantry"].contains(recipe.role) &&
                   recipe.id.range(of: "^[a-z0-9][a-z0-9-]{0,79}$", options: .regularExpression) != nil &&
                   !recipe.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
                   !recipe.servings.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
@@ -80,7 +84,8 @@ public struct Catalog: Codable, Equatable {
                   (recipe.ingredients + recipe.steps).allSatisfy {
                       !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                   } &&
-                  (recipe.role == "main" ? !recipe.meals.isEmpty : recipe.meals.isEmpty)
+                  (recipe.role == "main" ? !recipe.meals.isEmpty : recipe.meals.isEmpty) &&
+                  (recipe.role != "dish" || recipe.diets.isEmpty)
               }) else { throw ValidationError.invalidSnapshot }
         return snapshot
     }

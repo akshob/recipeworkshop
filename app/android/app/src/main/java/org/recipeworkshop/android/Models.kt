@@ -34,6 +34,7 @@ data class Recipe(
     val photo: String? = null,
     val stepIngredients: List<List<Int>>? = null,
     val summary: String? = null,
+    val credit: String? = null,
 )
 
 data class Catalog(
@@ -60,6 +61,7 @@ data class Catalog(
                     require(it.jsonPrimitive.isString && localPhotoName.matches(it.jsonPrimitive.content))
                 }
                 fields["summary"]?.takeUnless { it is JsonNull }?.let { require(it.jsonPrimitive.isString) }
+                fields["credit"]?.takeUnless { it is JsonNull }?.let { require(it.jsonPrimitive.isString) }
                 fields["stepIngredients"]?.takeUnless { it is JsonNull }?.let { links ->
                     require(links.jsonArray.size == fields.getValue("steps").jsonArray.size)
                     val ingredientCount = fields.getValue("ingredients").jsonArray.size
@@ -93,6 +95,18 @@ data class Catalog(
 
 internal val localPhotoName = Regex("recipe_[a-z0-9_]{1,64}")
 
+data class TodayRecipes(val meal: List<Recipe>, val otherDishes: List<Recipe>, val pantry: List<Recipe>)
+
+fun Catalog.todayRecipes(meal: String, filters: Filters): TodayRecipes {
+    val eligible = recipes.filter(filters.copy(meal = "")::matches)
+    val matches = eligible.filter { it.role !in setOf("pantry", "dish") && meal in it.meals }
+    return TodayRecipes(
+        meal = matches,
+        otherDishes = if (matches.isEmpty()) eligible.filter { it.role != "pantry" } else emptyList(),
+        pantry = if (matches.isEmpty()) eligible.filter { it.role == "pantry" } else emptyList(),
+    )
+}
+
 object ServingsSerializer : KSerializer<String> {
     override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("Servings", PrimitiveKind.STRING)
     override fun deserialize(decoder: Decoder): String {
@@ -114,7 +128,7 @@ data class Filters(
     fun matches(recipe: Recipe): Boolean =
         (meal.isEmpty() || meal in recipe.meals) &&
             (role.isEmpty() || role == recipe.role) &&
-            recipe.diets.containsAll(diets) &&
+            recipe.diets.containsAll(diets - "vegetarian") &&
             (maxMinutes == null || (recipe.minutes > 0 && recipe.minutes <= maxMinutes))
 
     val active: Boolean get() = this != Filters()

@@ -59,7 +59,8 @@ jobs:
           bash ci/xcodegen.sh
           brew install age
           python3 -m venv "$RUNNER_TEMP/asc-venv"
-          "$RUNNER_TEMP/asc-venv/bin/python" -m pip install -r app/ios/tools/requirements-testflight.txt
+          "$RUNNER_TEMP/asc-venv/bin/python" -m pip install -r app/ios/tools/requirements-testflight.txt -r app/shared/requirements.txt
+          echo "$RUNNER_TEMP/asc-venv/bin" >> "$GITHUB_PATH"
       - name: Recheck after environment approval, then archive without signing
         env:
           GH_TOKEN: ${{ github.token }}

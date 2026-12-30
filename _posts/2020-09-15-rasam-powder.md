@@ -1,6 +1,8 @@
 ---
 date: 2020-09-15
 title: Rasam Powder
+app_catalog:
+  role: pantry
 categories:
   - Essentials
 featured_image: /images/calum-lewis-vA1L1jRTM70-unsplash.jpg

@@ -1,6 +1,10 @@
 ---
 date: 2020-07-04
 title: Pepper Rasam
+app_catalog:
+  role: main
+  meals: [lunch, dinner]
+  credit: Soumya Roopkumar
 categories:
   - Medicinal
 featured_image: /images/calum-lewis-srxmFx025MI-unsplash.jpg

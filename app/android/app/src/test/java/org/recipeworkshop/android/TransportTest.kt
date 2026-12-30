@@ -5,12 +5,25 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.jsonObject
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.Call
+import okhttp3.Request
 import org.junit.Assert.*
 import org.junit.Test
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 class TransportTest {
+    private fun approvedTransport(base: String, requests: MutableList<Request> = mutableListOf()): ApprovedCatalogTransport {
+        val client = ApprovedCatalogTransport.catalogHttpClient()
+        return ApprovedCatalogTransport(object : Call.Factory {
+            override fun newCall(request: Request): Call {
+                requests += request
+                // Rewrite only inside this host-test seam. Production exposes no URL override.
+                return client.newCall(request.newBuilder().url("$base/catalog/v1/recipes.json").build())
+            }
+        })
+    }
+
     private suspend fun server(block: suspend (MockWebServer, String) -> Unit) {
         val server = MockWebServer()
         server.start(InetAddress.getByName("localhost"), 0)
@@ -77,6 +90,63 @@ class TransportTest {
             assertTrue(Catalog.read(raw).valid)
             assertEquals(2, Catalog.read(raw).revision)
             assertEquals("GET", server.takeRequest(1, TimeUnit.SECONDS)!!.method)
+        }
+    }
+
+    @Test fun approvedCatalogIsFixedAnonymousGetAndClientIsBoundedWithoutRedirectsOrRetries() = runBlocking {
+        val client = ApprovedCatalogTransport.catalogHttpClient()
+        assertFalse(client.followRedirects)
+        assertFalse(client.followSslRedirects)
+        assertFalse(client.retryOnConnectionFailure)
+        assertEquals(5_000, client.connectTimeoutMillis)
+        assertEquals(10_000, client.readTimeoutMillis)
+        assertEquals(15_000, client.callTimeoutMillis)
+        server { server, base ->
+            val sent = mutableListOf<Request>()
+            val raw = fixtureCatalog(revision = 220_000_000)
+            server.enqueue(MockResponse().setBody(raw))
+            assertEquals(raw, approvedTransport(base, sent).fetch())
+            assertEquals(1, sent.size)
+            assertEquals("https://recipeworkshop.in/catalog/v1/recipes.json", sent.single().url.toString())
+            assertEquals(setOf("Accept"), sent.single().headers.names())
+            assertNull(sent.single().body)
+            assertEquals("GET", sent.single().method)
+            val received = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertEquals("/catalog/v1/recipes.json", received.path)
+            assertEquals("GET", received.method)
+            assertNull(received.getHeader("Authorization"))
+            assertNull(received.getHeader("Cookie"))
+        }
+    }
+
+    @Test fun approvedCatalogRejectsRedirectsAndUnsuccessfulStatusesWithoutFollowingOrRetrying() = runBlocking {
+        server { server, base ->
+            val transport = approvedTransport(base)
+            val statuses = listOf(301, 302, 307, 308, 304, 408, 500, 503)
+            for (status in statuses) {
+                server.enqueue(MockResponse().setResponseCode(status).setHeader("Location", "$base/never-follow").setHeader("Retry-After", "0"))
+                try { transport.fetch(); fail("Expected $status to fail") } catch (_: IllegalStateException) { }
+            }
+            assertEquals(statuses.size, server.requestCount)
+            repeat(statuses.size) { assertEquals("/catalog/v1/recipes.json", server.takeRequest(1, TimeUnit.SECONDS)!!.path) }
+        }
+    }
+
+    @Test fun approvedCatalogHonorsExactLimitForKnownAndChunkedBodies() = runBlocking {
+        server { server, base ->
+            assertEquals(2_000_000, ApprovedCatalogTransport.MAX_BYTES)
+            val seed = fixtureCatalog()
+            val atLimit = seed + " ".repeat(ApprovedCatalogTransport.MAX_BYTES - seed.utf8Size())
+            server.enqueue(MockResponse().setBody(atLimit))
+            server.enqueue(MockResponse().setChunkedBody(atLimit, 8_192))
+            repeat(2) { assertEquals(atLimit, approvedTransport(base).fetch()) }
+            val oversized = "x".repeat(ApprovedCatalogTransport.MAX_BYTES + 1)
+            server.enqueue(MockResponse().setBody(oversized))
+            server.enqueue(MockResponse().setChunkedBody(oversized, 8_192))
+            repeat(2) {
+                try { approvedTransport(base).fetch(); fail("Expected size rejection") } catch (_: IllegalStateException) { }
+            }
+            assertEquals(4, server.requestCount)
         }
     }
 

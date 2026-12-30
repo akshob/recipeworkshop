@@ -69,7 +69,7 @@ python3 ci/ci_evidence.py audit --repo OWNER/REPO --run RUN_ID --attempt ATTEMPT
 - iOS: Swift core and policy packages, policy Release checks, Xcode unit/UI
   suite in full on **each** of iPhone 18 Pro and iPhone Duo, with a 240-second
   maximum per-test execution allowance. Each xcresult must contain exact passing
-  `nodeIdentifierURL` cases for both empty-catalog and synthetic cooking/relaunch
+  `nodeIdentifierURL` cases for both bundled-catalog and synthetic cooking/relaunch
   UI journeys and the state round-trip unit case. Missing/skipped cases fail.
   The demo JSON belongs only to the UI-test runner, never the shipped app.
 - Android: unit, Debug/unsigned Release build, lint, smoke-driver host tests,
@@ -78,8 +78,9 @@ python3 ci/ci_evidence.py audit --repo OWNER/REPO --run RUN_ID --attempt ATTEMPT
   application's state. No device discovery or instrumentation-task placeholder.
   Current device journey covers meal selection, recipe, save, process death,
   relaunch and Saved; it does not establish physical posture/accessibility fidelity.
-- Catalog: configured tests, deterministic export, seed parity. This cannot
-  establish editorial or redistribution approval.
+- Catalog: deterministic, nonempty export of published posts. Website CI checks
+  rendered feed parity. A post-only update does not change the last bundled seed;
+  refresh that seed and check parity before signing the next native release.
 - Worker: Node 22 package tests, no live service. Website: Pages build and
   offline recipe/index links and source-exclusion checks.
 
@@ -123,7 +124,8 @@ Verified acquisition gaps never qualify as successful timing samples;
 
 ## Offline unsigned preflight on an Xcode 27.2 Mac
 
-Requires installed XcodeGen 2.46.0; no installation, credentials, Git metadata,
+Requires installed XcodeGen 2.46.0 and `app/shared/requirements.txt` in the active
+Python environment; no installation, credentials, Git metadata,
 signing, keychain mutation or provisioning is performed by these commands.
 Use a **new absolute output directory outside the source snapshot**:
 
@@ -138,9 +140,9 @@ bash app/ios/tools/testflight.sh validate \
 An unsigned snapshot records `source_kind: unsigned-snapshot` and `sha: null`;
 it can **never** enter the hosted signing path. This mode works from an isolated
 source tar snapshot without `.git`. Include the complete XcodeGen inputs,
-including the UI-test-only JSON; the archive inspector rejects any demo fixture
+including the UI-test-only JSON, `_posts` and `app/shared`; the inspector rejects any demo fixture
 or debug/test launch marker inside the shipped application. It verifies
-identity/version/build, empty catalog byte parity, Mach-O executable, AppIcon,
+identity/version/build, published catalog byte parity, Mach-O executable, AppIcon,
 unsigned status and matching arm64 dSYM UUIDs.
 
 ## Manual TestFlight (owner setup required; not run by local checks)

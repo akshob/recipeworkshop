@@ -56,6 +56,25 @@ final class RecipeCoreTests: XCTestCase {
         XCTAssertThrowsError(try load("[[0],[1]]", photo: "https://example.invalid/picture"))
     }
 
+    func testNeutralDishHasNoInferredMealOrDietAndOptionalCreditRoundTrips() throws {
+        let data = Data("""
+        {"version":1,"revision":2,"recipes":[{"id":"neutral","title":"Test neutral dish","role":"dish",
+        "servings":"Test only","meals":[],"minutes":20,"ingredients":["Test only"],
+        "steps":["Test only"],"diets":[],"credit":"Test contributor"}]}
+        """.utf8)
+        let catalog = try Catalog.load(data)
+        XCTAssertEqual(catalog.recipes.first?.credit, "Test contributor")
+        XCTAssertEqual(try Catalog.load(JSONEncoder().encode(catalog)), catalog)
+        XCTAssertTrue(catalog.matching(meal: .lunch, limit: nil, diets: []).isEmpty)
+        for mutation in [
+            String(decoding: data, as: UTF8.self).replacingOccurrences(of: #""meals":[]"#, with: #""meals":["lunch"]"#),
+            String(decoding: data, as: UTF8.self).replacingOccurrences(of: #""diets":[]"#, with: #""diets":["vegan"]"#),
+            String(decoding: data, as: UTF8.self).replacingOccurrences(of: "Test contributor", with: "   ")
+        ] {
+            XCTAssertThrowsError(try Catalog.load(Data(mutation.utf8)))
+        }
+    }
+
     func testSubmissionRequiresExplicitPermissionAndRejectsRemoteTransport() async throws {
         var draft = ContributionDraft()
         draft.title = "Sample"

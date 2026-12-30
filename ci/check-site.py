@@ -6,6 +6,9 @@ import re
 import sys
 from urllib.parse import urlsplit
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app/shared"))
+from export_catalog import published_posts
+
 
 class Links(HTMLParser):
     def __init__(self):
@@ -28,7 +31,7 @@ def check(destination, posts=Path("_posts")):
             raise ValueError(f"Missing rendered {page}")
     links = Links()
     links.feed((site / "recipes/index.html").read_text())
-    for post in posts.glob("*.md"):
+    for post, _, _ in published_posts(posts):
         match = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})-(.+)\.md", post.name)
         if not match:
             continue

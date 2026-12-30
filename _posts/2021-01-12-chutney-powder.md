@@ -1,6 +1,8 @@
 ---
 date: 2021-01-12
 title: Chutney Powder
+app_catalog:
+  role: pantry
 categories:
   - Variants
 featured_image: /images/luisa-schetinger-hTG3jaZjc5g-unsplash.jpg

@@ -1,6 +1,7 @@
-"""Export app-approved recipes without executing site templates."""
+"""Export published vegetarian recipe posts without executing site templates."""
 
 import argparse
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -9,11 +10,12 @@ from markdown_it import MarkdownIt
 import yaml
 
 
-def approved_recipes(posts: Path) -> list[dict]:
-    recipes = []
-    seen = set()
+def published_posts(posts: Path):
+    """Yield publicly visible dated recipe posts in the same order as Pages."""
+    now = datetime.now(timezone.utc)
     for path in sorted(posts.glob("*.md")):
-        if path.name.startswith("_"):
+        filename = re.fullmatch(r"(\d{4}-\d{2}-\d{2})-(.+)\.md", path.name)
+        if not filename:
             continue
         pieces = re.split(r"(?m)^---[ \t]*\r?$", path.read_text(encoding="utf-8"), maxsplit=2)
         if len(pieces) != 3 or pieces[0].strip():
@@ -24,17 +26,52 @@ def approved_recipes(posts: Path) -> list[dict]:
             raise ValueError(f"{path.name}: invalid YAML front matter") from None
         if not isinstance(post, dict):
             raise ValueError(f"{path.name}: expected a mapping")
-        if "app_catalog" not in post:
+        if post.get("published", True) is False or "recipe" not in post:
             continue
-        record = post["app_catalog"]
-        if not isinstance(record, dict) or type(record.get("approved")) is not bool:
+        when = post.get("date", filename[1])
+        if isinstance(when, str):
+            when = datetime.fromisoformat(when.replace("Z", "+00:00"))
+        if isinstance(when, datetime):
+            if (when if when.tzinfo else when.replace(tzinfo=timezone.utc)) > now:
+                continue
+        elif not isinstance(when, date):
+            raise ValueError(f"{path.name}: invalid publication date")
+        elif when > now.date():
+            continue
+        yield path, filename[2], post
+
+
+def approved_recipes(posts: Path) -> list[dict]:
+    recipes = []
+    seen = set()
+    for path, slug, post in published_posts(posts):
+        record = post.get("app_catalog", {})
+        if not isinstance(record, dict) or type(record.get("approved", True)) is not bool:
             raise ValueError(f"{path.name}: app_catalog.approved must be a boolean")
-        if not record["approved"]:
+        if not record.get("approved", True) or post.get("vegetarian", True) is False:
             continue
+        website = post["recipe"]
+        if not isinstance(website, dict):
+            raise ValueError(f"{path.name}: invalid recipe")
+        if website.get("vegetarian", True) is False:
+            continue
+        record.setdefault("id", slug)
+        record.setdefault("role", "main" if record.get("meals") else "dish")
+        record.setdefault("meals", [])
+        record.setdefault("diets", [])
+        if "minutes" not in record:
+            total = 0
+            for field in ("prep", "cook"):
+                duration = str(website.get(field, "0 minutes")).strip()
+                match = re.fullmatch(r"([0-9]+)\s*(min(?:ute)?s?|hours?|hrs?)?", duration, re.I)
+                if not match:
+                    raise ValueError(f"{path.name}: specify app_catalog.minutes for nonstandard {field}")
+                total += int(match[1]) * (60 if (match[2] or "").lower().startswith("h") else 1)
+            record["minutes"] = total
         required = {"id", "role", "meals", "minutes", "diets"}
         optional = {"credit", "summary", "photo", "stepIngredients"}
-        if not required.issubset(record) or set(record) - required - optional - {"approved"}:
-            raise ValueError(f"{path.name}: incomplete or unknown app_catalog fields")
+        if set(record) - required - optional - {"approved"}:
+            raise ValueError(f"{path.name}: unknown app_catalog fields")
         title = post.get("title")
         limits = {"breakfast", "lunch", "dinner"}
         supported_diets = {"vegan", "dairy-free", "gluten-free"}
@@ -51,12 +88,11 @@ def approved_recipes(posts: Path) -> list[dict]:
                     any(not isinstance(x, str) or x not in values for x in entries) or
                     len(entries) != len(set(entries))):
                 fail(field)
-        website = post.get("recipe")
-        if not isinstance(website, dict) or not nonempty(title) or not nonempty(website.get("servings")):
+        if not nonempty(title) or not nonempty(website.get("servings")):
             fail("title or servings")
         if type(record["minutes"]) is not int or record["minutes"] <= 0:
             fail("minutes")
-        if record["role"] not in ("main", "accompaniment", "pantry") or (
+        if record["role"] not in ("main", "dish", "accompaniment", "pantry") or (
             bool(record["meals"]) != (record["role"] == "main")
         ):
             fail("role or meals")
@@ -70,7 +106,8 @@ def approved_recipes(posts: Path) -> list[dict]:
             except ValueError:
                 fail(source)
         key = record["id"]
-        if not isinstance(key, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", key) or key in seen:
+        if (not isinstance(key, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,79}", key)
+                or key.startswith("demo-") or key in seen):
             fail("id")
         for field in ("credit", "summary"):
             if field in record and not nonempty(record[field]):

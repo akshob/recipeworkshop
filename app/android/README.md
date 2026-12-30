@@ -1,8 +1,10 @@
 # Recipe Workshop — native Android v1
 
 Offline-first Kotlin/Jetpack Compose app, minimum Android 8 (API 26), target/compile
-API 35. No account, production endpoint, deployment, background sync, ads, or
-device permissions beyond Internet. Android backup is disabled.
+API 35. No account, deployment, background sync, ads, or device permissions
+beyond Internet. Android backup is disabled. Normal releases can read only the
+fixed approved catalog endpoint described below; submissions and diagnostics
+have no live endpoint.
 
 ## Run and build
 
@@ -27,10 +29,18 @@ its demo data and test receipts separate from release.
 ## Catalog and rights
 
 The main asset task copies `../shared/catalog.json`, falling back to an empty
-version-1/revision-1 catalog. Debug alone has a separate asset task/source set
-that packages `../shared/catalog.demo.json` when present. Synthetic demo content
-is labeled in the UI and is not included in release. No additional recipe
-publication rights are assumed.
+version-1/revision-1 catalog. The owner has approved the published vegetarian
+recipes for app distribution. The generated release seed is schema v1,
+revision 2: Pepper Rasam and Okra Sambar (lunch/dinner dishes), plus Rasam Powder,
+Sambar Powder and Chutney Powder (pantry). Recipe text comes from the owner's
+export, not a second hand-maintained catalog.
+
+Debug alone has a separate asset task/source set that packages
+`../shared/catalog.demo.json` when present, otherwise the empty Android-local
+starter (never the approved release seed). Synthetic content is labeled in the
+UI and is not included in Release. The `.debug` application ID keeps its cache,
+favorites and receipts in a different Android sandbox. Release additionally
+rejects `demo-` recipe IDs in cached or downloaded snapshots.
 
 Schema: `{version:1, revision:positiveInteger, recipes:[{id,title,role,meals,
 minutes,servings,ingredients,steps,diets}]}`. Yield/servings supports text and
@@ -41,6 +51,9 @@ ingredients/method arrays are supported without invented content.
 Optional recipe fields are backwards-compatible:
 
 * `summary: String?` supplies editorial description, never generated copy.
+* `credit: String?` is optional plain text, shown on recipe cards and detail and
+  retained with the selected/cooking snapshot. Wrong-type optional fields reject
+  the entire snapshot.
 * `photo: String?` must match the **entire** `recipe_[a-z0-9_]{1,64}` name.
   Compose resolves a local drawable only; no URLs, filesystem paths, copied
   site photos or remote loading. Absent/missing drawables leave a strong
@@ -55,6 +68,12 @@ Optional recipe fields are backwards-compatible:
 Direction A uses porcelain/vermilion, serif editorial headings and real time/
 yield. Follow system appearance or choose Light/Dark in Settings. Cooking always
 uses a dark counter with warm controls; larger instructions are optional.
+All approved entries are visible in Explore's default All meals view, grouped
+as Dishes and Pantry essentials. Neutral `dish` entries may have empty meal and
+diet tags: they remain in Explore and honest fallback, never an invented meal
+assignment. Vegetarian applies to the whole catalog. Vegan, dairy-free,
+gluten-free and other selected diet preferences require explicit recipe tags;
+no labels are inferred from ingredients or empty metadata.
 
 Today uses local time until its **separate instant meal picker** selects a meal.
 Explore and Saved have independent search, meal categories and intersecting
@@ -62,6 +81,10 @@ time/diet filters. Legacy shared filter/search values migrate into each tab once
 without losing favorites, drafts or cooking snapshots. Filter edits survive
 resizing/relaunch; Apply commits and Close/Back discards them. Reset changes only
 draft time/diet choices. Search also matches the supplied ingredient text.
+When the chosen meal has no matches, Today explicitly labels **Other dishes ·
+not [meal]** and **From the pantry · staples, not meal suggestions**. Both groups
+retain the selected time/diet constraints. No match is relabelled as breakfast
+or another meal; no eligible fallback means an explicit empty result.
 Selecting a recipe replaces the originating list. Wide recipe layouts show
 ingredients/method; guided cooking shows an ingredient checklist/current step.
 Actual separating/occluding hinges are respected without imposing a gutter on
@@ -90,10 +113,44 @@ publication permission. Compact review scrolls as one page. Back from review
 returns to the editor. Saved provides draft and active-cooking return paths.
 No send is enabled without an explicitly configured local Debug service.
 
+## Approved read-only release refresh
+
+The only public destination is fixed in code:
+
+`GET https://recipeworkshop.in/catalog/v1/recipes.json`
+
+Normal Release checks on Activity launch/foreground (`onStart`) at most once
+per **6 hours**. Attempt timestamps, including failures, are durably stored so
+rapid relaunches do not bypass the throttle. A backward clock permits a new
+attempt rather than disabling refresh forever. Explore's **Refresh catalog**
+is always available and bypasses the automatic throttle; simultaneous
+manual/foreground requests coalesce. No periodic/background job, retry queue
+or push is created, and automatic checks do not interrupt cooking with alerts.
+
+The fixed transport uses anonymous GET, a 2,000,000-byte response limit, 5-second
+connect / 10-second read / **15-second whole-call** deadlines, and no redirect
+or automatic retry/status follow-up. Credentials, submissions, diagnostics,
+drafts, recipe selections and identifiers are not sent to this endpoint.
+No live request is needed for builds or tests.
+
+Every bundled, cached and downloaded catalog goes through `Catalog.read`.
+Transport updates must be valid, nonempty, free of Debug demo IDs and strictly
+newer before a successful durable cache write precedes UI replacement.
+Malformed/empty JSON, bad metadata, duplicate IDs, redirects, failures and
+storage errors retain the current offline catalog; same/older revisions are
+unchanged. Website feed revisions are positive monotonic build-time seconds
+since 2020, not required to be consecutive with seed revision 2.
+Catalog replacement never rewrites local user state or active recipe snapshots.
+
+Debug **never** enables the public transport or automatic refresh. An explicit
+loopback service can still refresh the independent synthetic Debug catalog
+manually, using its own existing revisions. Bundled empty starters remain valid
+for development, but an empty transport response cannot replace a catalog.
+
 ## Explicit local service testing only
 
-No URL is configured by default. To enable the owner's existing Worker on host
-loopback port 18787 for **your own local Android emulator**, build Debug with:
+No local service URL is configured by default. To enable the owner's existing
+Worker on host loopback port 18787 for **your own local Android emulator**, build Debug with:
 
 ```sh
 app/android/gradlew -p app/android :app:assembleDebug \
@@ -103,11 +160,12 @@ app/android/gradlew -p app/android :app:assembleDebug \
 
 Only exact `localhost` or Android-emulator host `10.0.2.2` URLs are accepted.
 Redirects, credentials in URLs, query strings, fragments, and other hosts are
-rejected. Release ignores this property and has no configured service.
+rejected. Release ignores this property: it has only the fixed read-only catalog,
+never a local or live submission/diagnostics service.
 No device is selected, connected to, or installed onto by these commands.
 The app derives only these sibling paths from the configured origin:
 
-* `GET /catalog/v1/recipes.json`: explicit Browse refresh. Version/revision,
+* `GET /catalog/v1/recipes.json`: explicit Debug Explore refresh. Version/revision,
   field types, tags and every recipe are validated. A duplicate/invalid entry
   rejects the **whole** snapshot. Only newer valid revisions are durably cached.
   Failure keeps the previous catalog, favorites and active cooking snapshot.
@@ -210,6 +268,21 @@ editor/review/empty state, dark theme, linked/absent ingredient mapping,
 checklist progress, large-text controls and simulated tabletop continuity.
 Service-failure/durable-receipt tests still use ephemeral localhost servers.
 The opt-in already-running Worker integration test skips without its property.
+`CatalogRepositoryTest` validates the generated Release seed, cache selection,
+6-hour foreground throttling across failures/relaunch, manual bypass, revision
+jumps, duplicate/empty/malformed/synthetic updates, durable-write failures,
+cancellation and coalescing. Public transport tests rewrite the fixed request
+only through an internal host-test seam to ephemeral localhost MockWebServer;
+they never contact the live website. UI regressions render every generated seed
+entry and verify honest filtered fallback and credit.
+
+Focused catalog/UI check (same toolchain exports as above):
+
+```sh
+app/android/gradlew -p app/android :app:testDebugUnitTest \
+  --tests '*CatalogRepositoryTest' --tests '*TransportTest' --tests '*ModelTest' \
+  --tests '*AdaptiveUiTest' --offline --no-daemon --console=plain
+```
 
 No emulator or physical device is accessed by the JVM/build commands.
 To exercise cooking continuity and the adaptive layouts in isolation:

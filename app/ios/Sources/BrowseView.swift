@@ -10,6 +10,7 @@ struct BrowseView: View {
     let editFilters: () -> Void
     let write: () -> Void
     let resume: () -> Void
+    @FocusState private var searching: Bool
 
     private var tab: WorkshopTab { savedOnly ? .saved : .browse }
     private var filters: RecipeFilters { store.state.filters(for: tab) }
@@ -52,6 +53,8 @@ struct BrowseView: View {
                 TextField("Search titles or ingredients", text: search)
                     .textFieldStyle(.roundedBorder)
                     .submitLabel(.search)
+                    .focused($searching)
+                    .onSubmit { searching = false }
                     .accessibilityLabel("Search titles or ingredients")
                     .accessibilityIdentifier(savedOnly ? "saved.search" : "explore.search")
                 if !savedOnly {
@@ -66,8 +69,9 @@ struct BrowseView: View {
                             Label(store.isRefreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
                                 .frame(minHeight: 44)
                         }
-                        .disabled(store.isRefreshing || store.endpoint == nil || !store.isOnline || store.isDemoCatalog)
-                        .accessibilityHint("Checks only the configured local test service. Offline content stays available.")
+                        .disabled(!store.canRefreshCatalog)
+                        .accessibilityIdentifier("catalog.refresh")
+                        .accessibilityHint("Checks the approved recipe catalog. Offline content stays available. A configured Debug loopback service stays local.")
                     }
                 }
                 if recipes.isEmpty {
@@ -107,10 +111,11 @@ struct BrowseView: View {
                             Divider()
                         }
                     }
-                    if !savedOnly {
-                        Button("Write a recipe", systemImage: "square.and.pencil", action: write)
-                            .frame(minHeight: 44)
-                    }
+                }
+                if !savedOnly {
+                    Button("Write a recipe", systemImage: "square.and.pencil", action: write)
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("explore.write")
                 }
             }
             .padding(20)
@@ -205,6 +210,9 @@ struct RecipeRow: View {
                         .foregroundStyle(.primary)
                         .multilineTextAlignment(.leading)
                     RecipeMetadata(recipe: recipe)
+                    if recipe.role == "dish" {
+                        Text(recipe.roleTitle).font(.caption).foregroundStyle(.secondary)
+                    }
                     if !recipe.diets.isEmpty {
                         Text(recipe.diets.map(\.title).joined(separator: " · "))
                             .font(.caption)
