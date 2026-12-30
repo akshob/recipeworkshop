@@ -14,9 +14,15 @@ PACKAGE = "org.recipeworkshop.android.debug"
 MAIN = f"{PACKAGE}/org.recipeworkshop.android.MainActivity"
 DUMP_PATH = "/data/local/tmp/recipeworkshop-smoke.xml"
 MAX_OS_ANR_WAITS = 2
+OS_ANR_WAIT_COOLDOWN = 15.0
+OS_ANR_BACKOFF_MAX = 5.0
 OS_ANR_TITLE = re.compile(
     r"(System UI|Launcher|Launcher3|Pixel Launcher|Quickstep) (?:isn't|is not) responding\.?"
 )
+
+
+class OsAnrPending(ValueError):
+    """Keep polling a positively identified OS ANR within the current deadline."""
 
 
 def emulator_serial(value):
@@ -118,6 +124,8 @@ class Smoke:
         self.visible_packages = []
         self.android_ui = None
         self.os_anr_waits = 0
+        self.os_anr_active_target = None
+        self.os_anr_last_wait = None
 
     def run(self, *args):
         return subprocess.run(
@@ -127,14 +135,28 @@ class Smoke:
     def wait(self, description, probe, timeout=25):
         deadline = time.monotonic() + timeout
         last_error = None
+        os_anr_backoff = 1.0
         while time.monotonic() < deadline:
+            delay = 0.3
             try:
                 value = probe()
                 if value:
                     return value
+                os_anr_backoff = 1.0
             except (subprocess.SubprocessError, ET.ParseError, ValueError) as error:
                 last_error = error
-            time.sleep(0.3)
+                if isinstance(error, OsAnrPending):
+                    delay = os_anr_backoff
+                    os_anr_backoff = min(OS_ANR_BACKOFF_MAX, os_anr_backoff * 2)
+                else:
+                    os_anr_backoff = 1.0
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            # Do not let recovery backoff skip the final readiness window.
+            if remaining <= OS_ANR_BACKOFF_MAX:
+                delay = min(delay, 0.3)
+            time.sleep(min(delay, remaining))
         raise AssertionError(f"Timed out: {description}; last UI packages: {self.visible_packages}; "
                              f"last Android-only UI (check AVD readiness; no unrecognized dialog action taken): "
                              f"{self.android_ui}; "
@@ -153,18 +175,28 @@ class Smoke:
         self.android_ui = android_ui_diagnostic(tree) if self.visible_packages == ["android"] else None
         if action := os_anr_wait(tree):
             target, position = action
+            if target == self.os_anr_active_target:
+                raise OsAnrPending(f"Awaiting {target} OS ANR recovery after Wait; same dialog not tapped again.")
             if self.os_anr_waits >= MAX_OS_ANR_WAITS:
-                raise AssertionError(f"OS ANR Wait budget exhausted ({MAX_OS_ANR_WAITS}); {self.android_ui}")
+                raise OsAnrPending(f"OS ANR Wait budget exhausted ({MAX_OS_ANR_WAITS}); awaiting recovery within deadline.")
+            now = time.monotonic()
+            if self.os_anr_last_wait is not None and now - self.os_anr_last_wait < OS_ANR_WAIT_COOLDOWN:
+                raise OsAnrPending(f"Awaiting {target} OS ANR recovery during Wait cooldown.")
             self.os_anr_waits += 1
+            self.os_anr_active_target = target
+            self.os_anr_last_wait = now
             self.run("shell", "input", "tap", *map(str, position))
             print(f"Selected visible Wait for {target} OS ANR ({self.os_anr_waits}/{MAX_OS_ANR_WAITS}).")
             # The existing wait loop must obtain a fresh tree and still prove
             # its original assertion within its original deadline.
-            raise ValueError(f"Selected Wait for recognized {target} OS ANR; awaiting fresh UI.")
+            raise OsAnrPending(f"Selected Wait for recognized {target} OS ANR; awaiting fresh UI.")
         if self.visible_packages == ["android"]:
             # Never mistake an unknown framework dialog's text/buttons for an
             # app assertion or action (including crashes and permission UI).
             raise ValueError("Unrecognized Android-only UI; no dialog action taken.")
+        # Only a successfully read, non-dialog tree proves the prior OS dialog
+        # disappeared. Invalid dumps and unknown framework dialogs do not rearm Wait.
+        self.os_anr_active_target = None
         return tree
 
     def node_any(self, *labels):

@@ -6,7 +6,43 @@ import unittest
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
-from emulator_smoke import DUMP_PATH, MAX_OS_ANR_WAITS, Smoke, emulator_serial, find_node, main
+from emulator_smoke import (
+    DUMP_PATH, MAX_OS_ANR_WAITS, OS_ANR_BACKOFF_MAX, OsAnrPending,
+    Smoke, emulator_serial, find_node, main,
+)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, duration):
+        self.sleeps.append(duration)
+        self.now += duration
+
+
+def app_xml(text="Loading"):
+    root = ET.Element("hierarchy")
+    ET.SubElement(root, "node", package="org.recipeworkshop.android.debug", text=text,
+                  enabled="true", bounds="[10,20][50,80]")
+    return ET.tostring(root, encoding="unicode")
+
+
+def ui_run(xml):
+    """Host-only adb seam: every poll reads the current simulated tree."""
+    def run(*args):
+        if args in (("shell", "rm", "-f", DUMP_PATH), ("shell", "uiautomator", "dump", DUMP_PATH)):
+            return ""
+        if args == ("exec-out", "cat", DUMP_PATH):
+            return xml() if callable(xml) else xml
+        if args[:3] == ("shell", "input", "tap"):
+            return ""
+        raise AssertionError(f"Unexpected smoke command: {args}")
+    return run
 
 
 def dialog_xml(title="System UI isn't responding", wait_text="Wait", wait_id="android:id/aerr_wait",
@@ -162,26 +198,134 @@ class SmokeDriverTest(unittest.TestCase):
                 self.assertEqual(0, smoke.os_anr_waits)
                 self.assertEqual(3, command.call_count)  # Only remove, dump, read; never input.
 
-    def test_os_wait_budget_is_global_and_fails_instead_of_recovering_forever(self):
+    def test_same_persistent_quickstep_dialog_is_tapped_once_even_after_cooldown(self):
         smoke = Smoke("unused-adb", "emulator-5554")
-        responses = ["", "", dialog_xml(), ""] * MAX_OS_ANR_WAITS + ["", "", dialog_xml()]
-        with patch.object(smoke, "run", side_effect=responses) as command, patch("builtins.print"):
-            for _ in range(MAX_OS_ANR_WAITS):
-                with self.assertRaisesRegex(ValueError, "awaiting fresh UI"):
+        clock = FakeClock()
+        with patch.object(smoke, "run", side_effect=ui_run(dialog_xml("Quickstep isn't responding"))) as command, \
+             patch("emulator_smoke.time.monotonic", side_effect=clock.monotonic), patch("builtins.print"):
+            for now in (0, 6, 12, 30, 59):
+                clock.now = now
+                with self.assertRaises(OsAnrPending):
                     smoke.node("Still missing")
-            with self.assertRaisesRegex(AssertionError, "OS ANR Wait budget exhausted"):
+            # A failed dump is not evidence that the dialog disappeared.
+            with patch.object(smoke, "run", side_effect=["", "", "not XML"]):
+                with self.assertRaises(ET.ParseError):
+                    smoke.node("Still missing")
+            with self.assertRaisesRegex(OsAnrPending, "same dialog"):
                 smoke.node("Still missing")
+        self.assertEqual(1, smoke.os_anr_waits)
+        self.assertEqual(1, sum(
+            call.args[:3] == ("shell", "input", "tap") for call in command.call_args_list
+        ))
+
+    def test_global_wait_budget_and_cooldown_never_abort_the_current_deadline(self):
+        smoke = Smoke("unused-adb", "emulator-5554")
+        clock = FakeClock()
+        current = [dialog_xml("Quickstep isn't responding")]
+        with patch.object(smoke, "run", side_effect=ui_run(lambda: current[0])) as command, \
+             patch("emulator_smoke.time.monotonic", side_effect=clock.monotonic), patch("builtins.print"):
+            with self.assertRaisesRegex(OsAnrPending, "awaiting fresh UI"):
+                smoke.node("Loading")
+            current[0] = app_xml()
+            clock.now = 3
+            self.assertEqual((30, 50), smoke.node("Loading"))
+            current[0] = dialog_xml("Quickstep isn't responding")
+            clock.now = 6
+            with self.assertRaisesRegex(OsAnrPending, "cooldown"):
+                smoke.node("Loading")
+            clock.now = 15
+            with self.assertRaisesRegex(OsAnrPending, "awaiting fresh UI"):
+                smoke.node("Loading")
+            current[0] = app_xml()
+            clock.now = 18
+            self.assertEqual((30, 50), smoke.node("Loading"))
+            current[0] = dialog_xml()
+            for now in (31, 59):
+                clock.now = now
+                with self.assertRaisesRegex(OsAnrPending, "budget exhausted"):
+                    smoke.node("Loading")  # Retryable, not an early AssertionError.
+        self.assertEqual(MAX_OS_ANR_WAITS, smoke.os_anr_waits)
         self.assertEqual(MAX_OS_ANR_WAITS, sum(
+            call.args[:3] == ("shell", "input", "tap") for call in command.call_args_list
+        ))
+
+    def test_quickstep_can_recover_near_end_of_existing_sixty_second_deadline(self):
+        smoke = Smoke("unused-adb", "emulator-5554")
+        clock = FakeClock()
+        marker = "Local demo · synthetic recipes"
+        def tree():
+            return dialog_xml("Quickstep isn't responding") if clock.now < 59 else app_xml(marker)
+        with patch.object(smoke, "run", side_effect=ui_run(tree)) as command, \
+             patch("emulator_smoke.time.monotonic", side_effect=clock.monotonic), \
+             patch("emulator_smoke.time.sleep", side_effect=clock.sleep), patch("builtins.print"):
+            self.assertEqual((30, 50), smoke.see(marker, timeout=60))
+        self.assertGreaterEqual(clock.now, 59)
+        self.assertLess(clock.now, 60)
+        self.assertEqual([1, 2, 4, 5], clock.sleeps[:4])
+        self.assertTrue(all(0 < delay <= OS_ANR_BACKOFF_MAX for delay in clock.sleeps))
+        self.assertEqual(1, smoke.os_anr_waits)
+        self.assertEqual(1, sum(
+            call.args[:3] == ("shell", "input", "tap") for call in command.call_args_list
+        ))
+
+    def test_spent_global_budget_still_allows_late_recovery_without_another_tap(self):
+        smoke = Smoke("unused-adb", "emulator-5554")
+        smoke.os_anr_waits = MAX_OS_ANR_WAITS
+        clock = FakeClock()
+        marker = "Local demo · synthetic recipes"
+        def tree():
+            return dialog_xml("Quickstep isn't responding") if clock.now < 59 else app_xml(marker)
+        with patch.object(smoke, "run", side_effect=ui_run(tree)) as command, \
+             patch("emulator_smoke.time.monotonic", side_effect=clock.monotonic), \
+             patch("emulator_smoke.time.sleep", side_effect=clock.sleep):
+            self.assertEqual((30, 50), smoke.see(marker, timeout=60))
+        self.assertGreaterEqual(clock.now, 59)
+        self.assertLess(clock.now, 60)
+        self.assertEqual(MAX_OS_ANR_WAITS, smoke.os_anr_waits)
+        self.assertFalse(any(
+            call.args[:3] == ("shell", "input", "tap") for call in command.call_args_list
+        ))
+
+    def test_persistent_quickstep_fails_at_full_sixty_second_deadline_not_wait_budget(self):
+        smoke = Smoke("unused-adb", "emulator-5554")
+        clock = FakeClock()
+        with patch.object(smoke, "run", side_effect=ui_run(dialog_xml("Quickstep isn't responding"))), \
+             patch("emulator_smoke.time.monotonic", side_effect=clock.monotonic), \
+             patch("emulator_smoke.time.sleep", side_effect=clock.sleep), patch("builtins.print"):
+            with self.assertRaisesRegex(AssertionError, "Timed out: visible UI: Missing marker") as failure:
+                smoke.see("Missing marker", timeout=60)
+        self.assertEqual(60, clock.now)
+        self.assertEqual(1, smoke.os_anr_waits)
+        self.assertIn("Quickstep", str(failure.exception))
+        self.assertNotIn("budget exhausted", str(failure.exception))
+        self.assertLessEqual(clock.sleeps[-1], 0.3)  # Final polling never extends the original deadline.
+
+    def test_app_anr_after_os_wait_is_never_tapped_or_treated_as_success(self):
+        smoke = Smoke("unused-adb", "emulator-5554")
+        clock = FakeClock()
+        def tree():
+            title = "Quickstep isn't responding" if clock.now < 5 else "Recipe Workshop isn't responding"
+            return dialog_xml(title)
+        with patch.object(smoke, "run", side_effect=ui_run(tree)) as command, \
+             patch("emulator_smoke.time.monotonic", side_effect=clock.monotonic), \
+             patch("emulator_smoke.time.sleep", side_effect=clock.sleep), patch("builtins.print"):
+            with self.assertRaisesRegex(AssertionError, "Timed out: visible UI: Missing marker") as failure:
+                smoke.see("Missing marker", timeout=60)
+        self.assertEqual(60, clock.now)
+        self.assertIn("Recipe Workshop isn't responding", str(failure.exception))
+        self.assertEqual(1, sum(
             call.args[:3] == ("shell", "input", "tap") for call in command.call_args_list
         ))
 
     def test_recognized_os_wait_does_not_extend_original_deadline_or_satisfy_assertion(self):
         smoke = Smoke("unused-adb", "emulator-5554")
-        with patch.object(smoke, "run", side_effect=["", "", dialog_xml(), ""]), \
-             patch("emulator_smoke.time.monotonic", side_effect=[0, 0, 25]), \
-             patch("emulator_smoke.time.sleep"), patch("builtins.print"):
+        clock = FakeClock()
+        with patch.object(smoke, "run", side_effect=ui_run(dialog_xml())), \
+             patch("emulator_smoke.time.monotonic", side_effect=clock.monotonic), \
+             patch("emulator_smoke.time.sleep", side_effect=clock.sleep), patch("builtins.print"):
             with self.assertRaisesRegex(AssertionError, "Timed out: visible UI: Missing marker"):
                 smoke.see("Missing marker")
+        self.assertEqual(25, clock.now)
         self.assertEqual(1, smoke.os_anr_waits)
 
     def test_unrecognized_android_dialog_timeout_has_sanitized_root_controls(self):
