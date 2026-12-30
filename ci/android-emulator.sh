@@ -6,5 +6,7 @@ apk=app/android/app/build/outputs/apk/debug/app-debug.apk
 # The hosted action owns this disposable emulator. Never discover a connected device.
 adb="${ANDROID_HOME:?}/platform-tools/adb"
 "$adb" -s emulator-5554 install --no-streaming -r "$apk"
+"$adb" -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+"$adb" -s emulator-5554 shell wm dismiss-keyguard
 python3 app/android/smoke/emulator_smoke.py --adb "$adb" \
   --serial emulator-5554 --replace-debug-state

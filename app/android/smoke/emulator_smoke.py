@@ -43,6 +43,7 @@ class Smoke:
     def __init__(self, adb, serial):
         self.adb = adb
         self.serial = emulator_serial(serial)
+        self.visible_packages = []
 
     def run(self, *args):
         return subprocess.run(
@@ -60,7 +61,8 @@ class Smoke:
             except (subprocess.SubprocessError, ET.ParseError, ValueError) as error:
                 last_error = error
             time.sleep(0.3)
-        raise AssertionError(f"Timed out: {description}; last error: {last_error}")
+        raise AssertionError(f"Timed out: {description}; last UI packages: {self.visible_packages}; "
+                             f"last error: {last_error}")
 
     def fresh_tree(self):
         # A zero exit code does not mean uiautomator produced a new hierarchy.
@@ -71,6 +73,7 @@ class Smoke:
         tree = ET.fromstring(self.run("exec-out", "cat", DUMP_PATH))
         if tree.tag != "hierarchy" or tree.find("node") is None:
             raise ValueError("UI dump has no valid hierarchy.")
+        self.visible_packages = sorted({node.get("package") for node in tree.iter("node") if node.get("package")})
         return tree
 
     def node_any(self, *labels):
@@ -80,8 +83,8 @@ class Smoke:
     def node(self, label):
         return self.node_any(label)
 
-    def see(self, label):
-        return self.wait(f"visible UI: {label}", lambda: self.node(label))
+    def see(self, label, timeout=25):
+        return self.wait(f"visible UI: {label}", lambda: self.node(label), timeout=timeout)
 
     def tap(self, label, scroll=False):
         if scroll:
@@ -119,7 +122,7 @@ class Smoke:
             if self.run("shell", "pm", "clear", PACKAGE).strip() != "Success":
                 raise AssertionError("Could not clear the disposable Debug application's state.")
             self.run("shell", "am", "start", "-W", "-n", MAIN)
-            self.see("Local demo · synthetic recipes")
+            self.see("Local demo · synthetic recipes", timeout=60)
             position = self.wait(
                 "visible meal picker button",
                 lambda: self.node_any("Breakfast ▾", "Lunch ▾", "Dinner ▾"),
