@@ -20,7 +20,7 @@ class Links(HTMLParser):
 
 def check(destination, posts=Path("_posts")):
     site = Path(destination)
-    for forbidden in ("app", "app-designs", "ci", ".github", ".git", "plan.md"):
+    for forbidden in ("app", "app-designs", "ci", ".github", ".git", "plan.md", "vendor/bundle"):
         if (site / forbidden).exists():
             raise ValueError(f"Non-site material leaked into Pages: {forbidden}")
     for page in ("index.html", "recipes/index.html"):

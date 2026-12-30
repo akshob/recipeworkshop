@@ -74,6 +74,7 @@ plugins:
 exclude:
   - Gemfile
   - Gemfile.lock
+  - vendor/bundle/
   - README.md
   - plan.md
   - ci/
