@@ -1,0 +1,92 @@
+name: iOS internal TestFlight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: recipeworkshop-testflight
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Exact main CI gate
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Require exact successful push CI, every lane, current run attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/release-guard.py "$GITHUB_SHA"
+
+  upload:
+    name: Upload internal-only build
+    needs: gate
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: xcode-27
+    timeout-minutes: 60
+    # Owner must configure required reviewers, no self-review and main-only restriction.
+    environment: testflight
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID }}
+      IOS_TEAM_ID: ${{ vars.IOS_TEAM_ID }}
+      IOS_ASC_APP_ID: ${{ vars.IOS_ASC_APP_ID }}
+      SYMBOL_AGE_RECIPIENT: ${{ vars.SYMBOL_AGE_RECIPIENT }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Prepare tools, without restoring PR or native build caches
+        run: |
+          bash ci/xcodegen.sh
+          brew install age
+          python3 -m venv "$RUNNER_TEMP/asc-venv"
+          "$RUNNER_TEMP/asc-venv/bin/python" -m pip install -r app/ios/tools/requirements-testflight.txt
+      - name: Recheck after environment approval, then archive without signing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 ci/release-guard.py "$GITHUB_SHA"
+          bash app/ios/tools/testflight.sh archive --work "$RUNNER_TEMP/recipeworkshop-testflight"
+      - name: Recheck, cloud export, inspect signed IPA, upload, monitor exact build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          "$RUNNER_TEMP/asc-venv/bin/python" app/ios/tools/testflight.py upload \
+            --work "$RUNNER_TEMP/recipeworkshop-testflight"
+      - name: Retain only owner-encrypted symbols and nonsensitive receipts
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: encrypted-symbols-${{ github.sha }}-${{ github.run_number }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/recipeworkshop-testflight/symbols.tar.gz.age
+            ${{ runner.temp }}/recipeworkshop-testflight/candidate.json
+            ${{ runner.temp }}/recipeworkshop-testflight/upload-receipt.json
+            ${{ runner.temp }}/recipeworkshop-testflight/processing.json
+          if-no-files-found: warn
+          retention-days: 90
+      - name: Remove temporary archive, IPA, keys and plaintext symbols
+        if: always()
+        run: |
+          python3 -c 'import os, pathlib, shutil; shutil.rmtree(pathlib.Path(os.environ["RUNNER_TEMP"]) / "recipeworkshop-testflight", ignore_errors=True)'

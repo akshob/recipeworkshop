@@ -1,0 +1,102 @@
+# Recipe Workshop apps
+
+The website continues to publish from the repository root. Jekyll excludes
+`app/`. iOS and Android share the JSON catalog format, not runtime code.
+
+Today opens without setup or sign-in. The meal menu takes effect immediately;
+time and dietary filters change only when applied. Explore and Saved remain
+usable without the local service. A selected recipe replaces the suggestions;
+ingredients and method sit side by side when there is room. Cooking keeps the
+current step and ingredient checklist as the layout changes.
+
+### Optional Cookbook metadata
+
+Reviewed `app_catalog` metadata may include a short `summary`, a `photo` key
+for a rights-cleared local asset (`recipe_` followed by up to 64 lowercase
+letters, digits or underscores), and `stepIngredients`. Each entry of
+`stepIngredients` is an array of zero-based ingredient indices for the
+corresponding method step. For example, `[[0, 2], [1], []]` maps three steps
+to a list of at least three ingredients. No amounts are guessed. Older recipes
+without links or local artwork use the full ingredient list and text layout.
+
+## Local development
+
+- [iOS](ios/README.md): generate the Xcode project and launch a simulator.
+- [Android](android/README.md): build the APK and configure the emulator's
+  loopback connection.
+- `shared/catalog.json` is a valid empty starter catalog until editorial
+  approval. `shared/catalog.demo.json` provides development-only data for
+  reviewing the cooking flow. Do not publish demo recipes.
+- Swift domain checks: `swift test --package-path app/ios-core` from the root.
+- Reproduce the approved catalog: `python3 app/shared/export_catalog.py --revision 1`
+  from the root (Python dependencies in `app/shared/requirements.txt`).
+  Add `app_catalog.approved: true` to a post only after editorial review;
+  approved posts must provide a stable ID, role, meals, time and dietary
+  tags. The exporter reads existing servings, ingredients, and directions
+  from the same post; no parallel recipe text is maintained. For content updates,
+  export with a monotonically increasing revision. Nothing deploys this feed yet.
+- No Cloudflare account or credentials are needed to run the local service.
+
+```sh
+cd app/worker
+npm ci
+npm test
+CI=1 WRANGLER_SEND_METRICS=false npx wrangler d1 migrations apply recipeworkshop-local --local
+WRANGLER_SEND_METRICS=false npm run dev -- --port 18787
+```
+
+Use Node 22 for the SQLite-backed tests. The Worker only accepts local origins,
+and the D1 database ID is a placeholder. Use synthetic data in development.
+Its local-only `/catalog/v1/recipes.json` route serves a newer demo snapshot
+to exercise refresh and offline caching without publishing the real feed.
+Do not deploy this configuration. The submission API returns a receipt only
+after storing the record. A repeated ID with different content is rejected.
+There is no public submission list, read API, or automatic publish action.
+
+The metrics intake aggregates allowlisted events by day and platform. It never
+accepts submission data, recipe identifiers, free text, or installation IDs.
+Apps ask permission separately from submission and do not contact the service
+in production. Approved retention, deletion, anti-abuse/spending controls,
+privacy terms, and dedicated resources are required before live activation.
+
+| Local endpoint | Request and result |
+| --- | --- |
+| `GET /catalog/v1/recipes.json` | Returns the synthetic catalog snapshot for testing offline cache replacement. |
+| `POST /v1/submissions` | A client-generated UUID, title, ingredients, steps, `permission: true`, and optional contact and credit. Returns `200` with the matching ID after storage; a changed payload with the same ID returns `409`. |
+| `POST /v1/events` | Up to 25 events with `platform`, `name`, and `value`. Returns `204` after incrementing the daily aggregates. Do not retry automatically: the server does not retain individual event IDs for deduplication. |
+
+Allowed events are `catalog_refresh` (success, unchanged, failure),
+`filter_matches` (zero, one, two, three_plus), `recipe_open`, `cooking_start`,
+`cooking_finish` (success), and `submission` (success, failure).
+
+## Checks and beta delivery
+
+The [CI workflow](../.github/workflows/ci.yml) routes pull requests by changed
+path. The checks for iOS and Android are independent; shared app inputs check
+both. A push to `main` checks **all** lanes including the site, catalog and
+local Worker tests. The workflow does not publish a beta or provision services.
+
+To exercise the local CI rules and catalog checks, from the repository root:
+
+```sh
+python3 -m unittest discover -s ci -p 'test_*.py'
+python3 -m unittest discover -s app/shared
+python3 ci/catalog-check.py
+```
+
+The [internal TestFlight workflow](../.github/workflows/testflight.yml) is
+manual. Only a successful full push run on the exact candidate commit can
+qualify. See [iOS release setup](ios/README.md#internal-testflight) for
+the owner approval and internal-only distribution requirements.
+
+## Still gated
+
+- Real seed content: review dietary rules, the okra sambar pairing, and
+  redistribution permissions. Existing posts are not activated automatically.
+- Live catalog feed: approve the publishing path; verify refresh and offline
+  fallback in installed beta apps without requiring app updates.
+- Live submissions and metrics: obtain scoped Cloudflare access and approve
+  retention, spend limits, privacy disclosures, and the private review process.
+- Native verification: use Xcode with the current iPhone Duo SDK and
+  representative Android emulator/device windows. Browser mockups and portable
+  tests do not establish native visual or posture fidelity.

@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Unsigned local preflight; separately gated cloud export, inspection and upload."""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[3]
+IOS = ROOT / "app/ios"
+CATALOG = ROOT / "app/shared/catalog.json"
+sys.path.insert(0, str(ROOT / "ci"))
+
+
+def run(*args, **kwargs):
+    kwargs.setdefault("env", validation_env())
+    return subprocess.run([str(arg) for arg in args], check=True, **kwargs)
+
+
+def text(*args):
+    return subprocess.check_output([str(arg) for arg in args], text=True, env=validation_env()).strip()
+
+
+def validation_env():
+    return {k: v for k, v in os.environ.items()
+            if k not in ("ASC_KEY_P8", "GH_TOKEN", "GITHUB_TOKEN", "ASC_KEY_PATH")}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def read_plist(path):
+    return plistlib.loads(Path(path).read_bytes())
+
+
+def check_app(app, expected, catalog=CATALOG):
+    app = Path(app)
+    info = read_plist(app / "Info.plist")
+    for field, key in (
+        ("CFBundleIdentifier", "bundle_id"), ("CFBundleVersion", "build"),
+        ("CFBundleShortVersionString", "version"),
+    ):
+        require(info.get(field) == expected[key], f"Unexpected {field}")
+    require(info.get("CFBundlePackageType") == "APPL", "Expected an application")
+    require(info.get("ITSAppUsesNonExemptEncryption") is False, "Export compliance changed")
+    bundled = (app / "catalog.json").read_bytes()
+    require(bundled == catalog.read_bytes(), "Bundled catalog differs from source")
+    seed = json.loads(bundled)
+    require(
+        seed.get("version") == 1 and type(seed.get("revision")) is int
+        and seed["revision"] > 0 and seed.get("recipes") == [],
+        "Only the empty-catalog internal beta is approved",
+    )
+    for path in app.rglob("*"):
+        require(not path.is_symlink(), "Unexpected symlink in application")
+        require(
+            "demo" not in path.name.lower()
+            and path.suffix not in (".xctest", ".xcarchive", ".p8"),
+            "Demo, test or credential material in application",
+        )
+    require(info.get("CFBundleExecutable") == "RecipeWorkshop", "Unexpected executable name")
+    executable = app / "RecipeWorkshop"
+    require(executable.is_file() and os.access(executable, os.X_OK), "Missing/nonexecutable app binary")
+    icons = info.get("CFBundleIcons", {}).get("CFBundlePrimaryIcon", {})
+    require(icons.get("CFBundleIconName") == "AppIcon"
+            and bool(icons.get("CFBundleIconFiles")), "AppIcon is not configured")
+    require((app / "Assets.car").is_file() and (app / "Assets.car").stat().st_size > 0,
+            "Missing compiled asset catalog")
+    for icon in icons["CFBundleIconFiles"]:
+        require(any(app.glob(f"{icon}*.png")), "Missing compiled AppIcon image")
+    # Test-only launch switches must be compiled out, not merely unused.
+    binary = executable.read_bytes()
+    require(binary[:4] in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"),
+            "Expected a device Mach-O executable")
+    for marker in (
+        b"--demo-catalog", b"catalog.demo.json", b"--ui-testing",
+        b"RECIPEWORKSHOP_UI_TEST_CATALOG", b"RECIPEWORKSHOP_UI_TEST_SESSION",
+    ):
+        require(marker not in binary, "Debug/test hook in release executable")
+    return info
+
+
+def metadata(work):
+    data = json.loads((work / "candidate.json").read_text())
+    if data["source_kind"] == "unsigned-snapshot":
+        require(data["sha"] is None, "Unsigned snapshots must not claim a commit SHA")
+    else:
+        require(data["source_kind"] == "git"
+                and re.fullmatch(r"[0-9a-f]{40}", data["sha"]), "Unknown source provenance")
+        require(data["sha"] == text("git", "-C", ROOT, "rev-parse", "HEAD"), "Candidate SHA changed")
+    require(
+        data["catalog_sha256"] == hashlib.sha256(CATALOG.read_bytes()).hexdigest(),
+        "Candidate catalog changed",
+    )
+    return data
+
+
+def version():
+    match = re.search(r'^\s+MARKETING_VERSION:\s*"([0-9.]+)"\s*$', (IOS / "project.yml").read_text(), re.M)
+    require(match is not None, "Cannot read marketing version")
+    return match[1]
+
+
+def build_number(env):
+    run_number = int(env["GITHUB_RUN_NUMBER"])
+    attempt = int(env["GITHUB_RUN_ATTEMPT"])
+    require(1 <= run_number <= 999899 and 1 <= attempt <= 99, "Build number overflow")
+    return f"{run_number // 100 + 1}.{run_number % 100}.{attempt}"
+
+
+def archive(args):
+    # No Apple auth, keychain access, signing, provisioning or tool installation here.
+    require(text("xcodegen", "--version") == "Version: 2.46.0", "XcodeGen 2.46.0 required")
+    require(text("xcodebuild", "-version") == "Xcode 27.2\nBuild version 27B52", "Xcode 27.2 required")
+    bundle_id = args.bundle_id or os.environ.get("IOS_BUNDLE_ID", "local.recipeworkshop.prototype")
+    require(re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", bundle_id), "Invalid bundle ID")
+    build = args.build_number or (
+        build_number(os.environ) if os.environ.get("GITHUB_ACTIONS") == "true" else "1.0.1"
+    )
+    require(re.fullmatch(r"[1-9][0-9]{0,3}\.[0-9]{1,2}\.[0-9]{1,2}", build), "Invalid build number")
+    require(args.work.is_absolute(), "Use an absolute work directory outside the checkout")
+    work = args.work.resolve()
+    require(not work.is_relative_to(ROOT), "Keep release output outside the checkout")
+    work.mkdir(mode=0o700, parents=True, exist_ok=False)
+    expected = dict(
+        sha=None if args.unsigned_snapshot else text("git", "-C", ROOT, "rev-parse", "HEAD"),
+        source_kind="unsigned-snapshot" if args.unsigned_snapshot else "git",
+        build=build, version=version(), bundle_id=bundle_id,
+        catalog_sha256=hashlib.sha256(CATALOG.read_bytes()).hexdigest(),
+        run_id=os.environ.get("GITHUB_RUN_ID", ""),
+        run_attempt=os.environ.get("GITHUB_RUN_ATTEMPT", ""),
+    )
+    (work / "candidate.json").write_text(json.dumps(expected, indent=2) + "\n")
+    run("xcodegen", "generate", cwd=IOS)
+    run(
+        "xcodebuild", "archive", "-project", IOS / "RecipeWorkshop.xcodeproj",
+        "-scheme", "RecipeWorkshop", "-configuration", "Release",
+        "-destination", "generic/platform=iOS", "-archivePath", work / "RecipeWorkshop.xcarchive",
+        "-derivedDataPath", work / "DerivedData", "-disableAutomaticPackageResolution",
+        "CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO",
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS=", "DEBUG_INFORMATION_FORMAT=dwarf-with-dsym",
+        f"PRODUCT_BUNDLE_IDENTIFIER={bundle_id}", f"CURRENT_PROJECT_VERSION={build}", "-quiet",
+        cwd=IOS,
+    )
+    validate(work)
+
+
+def validate(work):
+    expected = metadata(work)
+    archive_path = work / "RecipeWorkshop.xcarchive"
+    app = archive_path / "Products/Applications/RecipeWorkshop.app"
+    check_app(app, expected)
+    require(not (app / "_CodeSignature").exists(), "Preflight archive must be unsigned")
+    require(not (app / "embedded.mobileprovision").exists(), "Unsigned preflight contains provisioning")
+    require(any((archive_path / "dSYMs").glob("*.dSYM")), "Archive has no symbols")
+    check_symbols(archive_path, app)
+    print(f"Unsigned archive validated: {archive_path} ({expected['build']})")
+
+
+def check_symbols(archive_path, app):
+    executable = app / read_plist(app / "Info.plist")["CFBundleExecutable"]
+    dwarf = archive_path / "dSYMs/RecipeWorkshop.app.dSYM/Contents/Resources/DWARF" / executable.name
+    require(dwarf.is_file(), "Missing application DWARF symbols")
+    def uuids(path):
+        matches = re.findall(r"UUID: ([0-9A-Fa-f-]{36}) \(([^)]+)\)", text("xcrun", "dwarfdump", "--uuid", path))
+        require(bool(matches), "No Mach-O UUIDs found")
+        return {arch: uuid.upper() for uuid, arch in matches}
+    binary_uuids = uuids(executable)
+    require("arm64" in binary_uuids and binary_uuids == uuids(dwarf), "dSYM UUID/architecture mismatch")
+
+
+def export_options(team):
+    require(re.fullmatch(r"[A-Z0-9]{10}", team), "Invalid protected team ID")
+    return dict(
+        method="app-store-connect", destination="export", teamID=team,
+        signingStyle="automatic", manageAppVersionAndBuildNumber=False,
+        testFlightInternalTestingOnly=True, uploadSymbols=True,
+    )
+
+
+def unpack_ipa(ipa, destination):
+    with zipfile.ZipFile(ipa) as source:
+        total = 0
+        for item in source.infolist():
+            path = Path(item.filename)
+            require(not path.is_absolute() and ".." not in path.parts, "Unsafe IPA member")
+            require((item.external_attr >> 16) & 0o170000 != 0o120000, "Symlink in IPA")
+            total += item.file_size
+        require(total <= 1_000_000_000, "Unreasonably large IPA")
+        source.extractall(destination)
+        # zipfile intentionally ignores Unix modes; preserve only ordinary rwx bits
+        # so the exported executable can be validated without accepting symlinks/setuid.
+        for item in source.infolist():
+            path = destination / item.filename
+            mode = (item.external_attr >> 16) & 0o777
+            if mode and path.is_file():
+                path.chmod(mode)
+    apps = list((destination / "Payload").glob("*.app"))
+    require(len(apps) == 1, "Expected exactly one exported app")
+    return apps[0]
+
+
+def inspect_signed(app, expected, team):
+    check_app(app, expected)
+    run(
+        "codesign", "--verify", "--deep", "--strict", "--test-requirement",
+        f'anchor apple generic and certificate leaf[subject.OU] = "{team}"', app,
+    )
+    entitlements = plistlib.loads(subprocess.check_output(
+        ["codesign", "--display", "--entitlements", ":-", str(app)],
+        stderr=subprocess.PIPE, env=validation_env(),
+    ))
+    require(entitlements.get("get-task-allow") is False, "Export is debuggable")
+    require(entitlements.get("beta-reports-active") is True, "Not a TestFlight export")
+    require(
+        entitlements.get("application-identifier") == f"{team}.{expected['bundle_id']}"
+        and entitlements.get("com.apple.developer.team-identifier") == team,
+        "Wrong signed identity",
+    )
+    profile = plistlib.loads(subprocess.check_output(
+        ["security", "cms", "-D", "-i", str(app / "embedded.mobileprovision")],
+        stderr=subprocess.PIPE, env=validation_env(),
+    ))
+    require(profile.get("TeamIdentifier") == [team], "Wrong profile team")
+    require(not profile.get("ProvisionedDevices") and not profile.get("ProvisionsAllDevices"),
+            "Development, ad-hoc or enterprise profile is not allowed")
+    require(profile.get("Entitlements", {}).get("get-task-allow") is False,
+            "Debug provisioning is not allowed")
+    require(profile.get("Entitlements", {}).get("application-identifier")
+            == f"{team}.{expected['bundle_id']}", "Wrong profile app identity")
+    require(profile.get("Entitlements", {}).get("beta-reports-active") is True,
+            "Profile is not TestFlight capable")
+    require(profile.get("ExpirationDate", datetime.datetime.min)
+            > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+            "Expired distribution profile")
+
+
+def gated(expected):
+    require(expected.get("source_kind") == "git", "Unsigned snapshots can never enter the signing lane")
+    # Load the same guard used by the workflow, including rerun actor checks.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_guard", ROOT / "ci/release-guard.py")
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    repo = guard.release_context(os.environ, expected["sha"])
+    require(os.environ.get("GITHUB_ACTIONS") == "true", "Upload is hosted-workflow only")
+    require(
+        expected["run_id"] == os.environ.get("GITHUB_RUN_ID")
+        and expected["run_attempt"] == os.environ.get("GITHUB_RUN_ATTEMPT"),
+        "Archive must come from this workflow attempt",
+    )
+    require(expected["bundle_id"] == os.environ.get("IOS_BUNDLE_ID")
+            and not expected["bundle_id"].startswith("local."), "Invalid distribution bundle ID")
+    # Signing never consumes a developer's uncommitted inputs.
+    changes = text("git", "-C", ROOT, "status", "--porcelain", "--untracked-files=normal",
+                   "--", "app/ios", "app/ios-core", "app/shared", "ci", ".github")
+    require(not changes, "Release inputs differ from the immutable checkout")
+    return guard.verify(repo, expected["sha"])
+
+
+def retain_symbols(work, expected):
+    recipient = os.environ.get("SYMBOL_AGE_RECIPIENT", "")
+    require(re.fullmatch(r"age1[0-9a-z]{58}", recipient), "Set an owner-controlled age recipient")
+    run("age", "--version")
+    # Encrypt before artifact upload: public-repository artifacts are not private storage.
+    with tempfile.TemporaryDirectory(dir=work, prefix="symbols-") as temp:
+        plain = Path(temp) / "symbols.tar.gz"
+        with tarfile.open(plain, "w:gz") as archive_file:
+            archive_file.add(work / "RecipeWorkshop.xcarchive/dSYMs", arcname="dSYMs")
+            archive_file.add(work / "candidate.json", arcname="candidate.json")
+        encrypted = work / "symbols.tar.gz.age"
+        run("age", "-r", recipient, "-o", encrypted, plain)
+    return encrypted
+
+
+def upload(work):
+    # Remove private material before *any* validation or GitHub subprocess is started.
+    key_material = os.environ.pop("ASC_KEY_P8", "")
+    validate(work)
+    expected = metadata(work)
+    ci_url = gated(expected)
+    team = os.environ.get("IOS_TEAM_ID", "")
+    options = export_options(team)
+    key_id = os.environ.get("ASC_KEY_ID", "")
+    issuer = os.environ.get("ASC_ISSUER_ID", "")
+    require(re.fullmatch(r"[A-Z0-9]{10}", key_id), "Invalid ASC key ID")
+    require(re.fullmatch(
+        r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+        issuer,
+    ), "Invalid ASC issuer")
+    require(key_material.startswith("-----BEGIN PRIVATE KEY-----"), "Missing ASC key")
+    require(re.fullmatch(r"[1-9][0-9]+", os.environ.get("IOS_ASC_APP_ID", "")), "Missing ASC app ID")
+    retain_symbols(work, expected)  # Mandatory before any upload, not a best-effort public artifact.
+    (work / "ExportOptions.plist").write_bytes(plistlib.dumps(options))
+    with tempfile.TemporaryDirectory(dir=work, prefix="auth-") as auth:
+        key = Path(auth) / f"AuthKey_{key_id}.p8"
+        key.write_text(key_material)
+        key.chmod(0o600)
+        key_material = ""
+        run(
+            "xcodebuild", "-exportArchive", "-archivePath", work / "RecipeWorkshop.xcarchive",
+            "-exportPath", work / "export", "-exportOptionsPlist", work / "ExportOptions.plist",
+            "-allowProvisioningUpdates", "-authenticationKeyPath", key,
+            "-authenticationKeyID", key_id, "-authenticationKeyIssuerID", issuer,
+            env={k: v for k, v in os.environ.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")},
+        )
+        ipas = list((work / "export").glob("*.ipa"))
+        require(len(ipas) == 1, "Expected exactly one cloud-signed IPA")
+        with tempfile.TemporaryDirectory(dir=work, prefix="inspection-") as inspection:
+            app = unpack_ipa(ipas[0], Path(inspection))
+            inspect_signed(app, expected, team)  # Inspect the actual signed payload before upload.
+        gated(expected)  # Recheck exact CI and rerun context immediately before upload.
+        upload_env = os.environ.copy()
+        upload_env.pop("GH_TOKEN", None)
+        upload_env.pop("GITHUB_TOKEN", None)
+        upload_env["API_PRIVATE_KEYS_DIR"] = auth
+        # altool's documented key search path also uses ~/.appstoreconnect/private_keys.
+        # A temporary HOME avoids reusing or overwriting any persistent key.
+        home = Path(auth) / "home"
+        keys = home / ".appstoreconnect/private_keys"
+        keys.mkdir(parents=True, mode=0o700)
+        shutil.copyfile(key, keys / key.name)
+        (keys / key.name).chmod(0o600)
+        upload_env["HOME"] = str(home)
+        run(
+            "xcrun", "altool", "--upload-app", "-f", ipas[0], "-t", "ios",
+            "--apiKey", key_id, "--apiIssuer", issuer, env=upload_env,
+        )
+        receipt = expected | {"ci_url": ci_url, "upload": "accepted"}
+        (work / "upload-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        print(f"Upload accepted: {expected['bundle_id']} {expected['version']} ({expected['build']})")
+        # Read-only, bounded exact-build processing verification. No invitations/group mutation.
+        import asc_processing
+        asc_processing.monitor(
+            app_id=os.environ["IOS_ASC_APP_ID"], bundle_id=expected["bundle_id"],
+            version=expected["version"], build=expected["build"],
+            key=key, key_id=key_id, issuer=issuer, report=work / "processing.json",
+        )
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("archive", "validate", "upload"))
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--bundle-id")
+    parser.add_argument("--build-number")
+    parser.add_argument("--unsigned-snapshot", action="store_true",
+                        help="Offline, no Git required, records no SHA and is never signable")
+    args = parser.parse_args()
+    if args.command != "archive" and (args.unsigned_snapshot or args.bundle_id or args.build_number):
+        parser.error("Snapshot/identity/build options are archive-only; validate/upload use the recorded candidate")
+    if args.command == "archive":
+        archive(args)
+    elif args.command == "validate":
+        validate(args.work)
+    else:
+        upload(args.work)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
+        # Do not echo command output, ASC response bodies, tokens or credential material.
+        raise SystemExit(f"TestFlight preflight/release stopped: {type(error).__name__}: {error}") from None

@@ -4,3 +4,14 @@ _site/
 .jekyll-cache/
 .DS_Store
 Gemfile.lock
+/plan.md
+/app-designs/
+/.swiftpm/
+**/.build/
+**/node_modules/
+**/.wrangler/
+**/.gradle/
+**/build/
+**/local.properties
+**/DerivedData/
+**/__pycache__/

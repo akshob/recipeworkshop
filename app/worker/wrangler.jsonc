@@ -1,0 +1,15 @@
+{
+  "name": "recipeworkshop-local",
+  "main": "src/worker.mjs",
+  "compatibility_date": "2025-01-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "recipeworkshop-local",
+      "database_id": "00000000-0000-0000-0000-000000000000"
+    }
+  ]
+}

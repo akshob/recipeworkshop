@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "revision": 1,
+  "recipes": [
+    {
+      "id": "demo-lemon-rice",
+      "title": "Lemon rice (demo)",
+      "role": "main",
+      "meals": ["lunch", "dinner"],
+      "minutes": 25,
+      "servings": "2 servings",
+      "ingredients": ["Cooked rice", "Lemon", "Tempering spices"],
+      "steps": ["Prepare the tempering.", "Fold it into the rice.", "Finish with lemon."],
+      "stepIngredients": [[2], [0, 2], [1]],
+      "summary": "A bright finish of lemon over rice and toasted spices.",
+      "diets": ["vegan", "dairy-free"]
+    },
+    {
+      "id": "demo-chutney-powder",
+      "title": "Chutney powder (demo)",
+      "role": "pantry",
+      "meals": [],
+      "minutes": 15,
+      "servings": "1 small jar",
+      "ingredients": ["Roasted lentils", "Dried spices"],
+      "steps": ["Combine the ingredients.", "Grind the cooled mixture."],
+      "diets": ["vegan", "dairy-free"]
+    }
+  ]
+}

@@ -75,6 +75,10 @@ exclude:
   - Gemfile
   - Gemfile.lock
   - README.md
+  - plan.md
+  - ci/
+  - app/
+  - app-designs/
   - LICENCE
 
 social_icons:

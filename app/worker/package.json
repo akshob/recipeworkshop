@@ -1,0 +1,12 @@
+{
+  "name": "recipeworkshop-local-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local --ip 127.0.0.1",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "wrangler": "4.94.0"
+  }
+}
