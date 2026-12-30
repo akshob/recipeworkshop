@@ -110,8 +110,8 @@ jobs:
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2 (peeled commit)
         with:
           api-level: 35
-          # This offline journey needs no Google services running first-boot setup.
-          target: default
+          # Avoid first-boot Quickstep ANRs obscuring the app on the consumer image.
+          target: aosp_atd
           arch: x86_64
           profile: pixel_6
           cores: 4
@@ -189,22 +189,21 @@ jobs:
 
   release-checks:
     name: Release checks
-    # The ios dependency succeeds only when both matrix destinations succeed.
+    # Non-success needs results require independent, positively verified hosted-gap evidence.
     needs: [checks, ios, android, catalog, website, worker]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 2
+    permissions:
+      contents: read
+      actions: read
+      checks: read
     steps:
-      - name: Require all routed checks; pushes require every lane
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Verify routed jobs and report positively proven hosted runner gaps
         env:
           RESULTS: ${{ toJSON(needs) }}
-        run: |
-          python3 -c '
-          import json, os
-          needs = json.loads(os.environ["RESULTS"])
-          full = os.environ["GITHUB_EVENT_NAME"] == "push"
-          assert needs["checks"]["result"] == "success", "routing/check tests failed"
-          for name, lane in needs.items():
-              required = full or name == "checks" or needs["checks"]["outputs"].get(name) == "true"
-              assert lane["result"] == "success" if required else lane["result"] in ("success", "skipped"), name
-          '
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/ci_evidence.py aggregate --report "$RUNNER_TEMP/ci-coverage.json"

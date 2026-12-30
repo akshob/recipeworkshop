@@ -194,6 +194,51 @@ class ArchiveTests(unittest.TestCase):
                         tf.upload(self.root)
                     run.assert_not_called()
 
+    def test_mac_gate_requires_owner_clean_current_main_and_real_ci_evidence(self):
+        sha = 'a' * 40
+        env = {'IOS_BUNDLE_ID': 'in.recipeworkshop.app'}
+        with patch.dict(tf.os.environ, env, clear=True), patch.object(tf.sys, 'platform', 'darwin'), \
+                patch.object(tf, 'text') as git, patch.object(tf, 'release_guard') as load_guard:
+            guard = load_guard.return_value
+            guard.verify.return_value = 'ci-url'
+            git.side_effect = [sha, '']
+            guard.api.side_effect = [{'login': 'akshob'}, {'sha': sha}]
+            self.assertEqual(tf.owner_mac_gate(sha), 'ci-url')
+            guard.verify.assert_called_once_with('akshob/recipeworkshop', sha)
+            for host, local, status, owner, main in (
+                ('true', sha, '', 'akshob', sha), ('', 'b' * 40, '', 'akshob', sha),
+                ('', sha, ' M app/ios/project.yml', 'akshob', sha), ('', sha, '', 'other', sha),
+                ('', sha, '', 'akshob', 'b' * 40),
+            ):
+                with self.subTest(host=host, local=local, owner=owner, main=main):
+                    git.side_effect = [local, status]
+                    guard.api.side_effect = [{'login': owner}, {'sha': main}]
+                    with patch.dict(tf.os.environ, {'GITHUB_ACTIONS': host}), self.assertRaises(ValueError):
+                        tf.owner_mac_gate(sha)
+
+    def test_mac_delivery_rebuilds_and_rechecks_the_approved_candidate(self):
+        sha = 'a' * 40
+        args = argparse.Namespace(approved_sha=sha, work=self.root / 'candidate',
+                                  unsigned_snapshot=False, build_number='1.0.2', bundle_id=None)
+        key = self.root / 'key.p8'
+        key.touch(mode=0o600)
+        env = {'IOS_BUNDLE_ID': 'in.recipeworkshop.app', 'ASC_KEY_PATH': str(key)}
+        expected = dict(sha=sha, source_kind='git', bundle_id=env['IOS_BUNDLE_ID'], build=args.build_number)
+        with patch.dict(tf.os.environ, env, clear=True), patch.object(tf, 'owner_mac_gate') as gate, \
+                patch.object(tf, 'archive') as archive, patch.object(tf, 'upload') as upload:
+            tf.mac_upload(args)
+            archive.assert_called_once_with(args)
+            self.assertNotIn('ASC_KEY_PATH', tf.os.environ)
+            recheck = upload.call_args.kwargs['gate']
+            recheck(expected)
+            self.assertEqual(gate.call_count, 2)
+            for mismatch in ({'sha': 'c' * 40}, {'source_kind': 'unsigned-snapshot'}, {'build': '1.0.3'}):
+                with self.assertRaises(ValueError):
+                    recheck(expected | mismatch)
+            args.unsigned_snapshot = True
+            with self.assertRaises(ValueError):
+                tf.mac_upload(args)
+
     def test_export_inspect_then_upload_order_and_private_environment(self):
         expected = self.expected | {"sha": "a" * 40, "source_kind": "git"}
         events = []
@@ -221,10 +266,12 @@ class ArchiveTests(unittest.TestCase):
                 with patch.object(tf, "gated", side_effect=fake_gate), patch.object(tf, "retain_symbols"):
                     with patch.object(tf, "run", side_effect=fake_run):
                         with patch.object(tf, "unpack_ipa", return_value=self.app):
-                            with patch.object(tf, "inspect_signed", side_effect=fake_inspect):
+                            with patch.object(tf, "inspect_signed", side_effect=fake_inspect), \
+                                    patch.object(tf, "check_symbols") as symbols:
                                 with patch.dict(sys.modules, {"asc_processing": asc_module}):
                                     with patch("builtins.print"):
                                         tf.upload(self.root)
+                                symbols.assert_called_once()
         self.assertEqual(events, ["xcodebuild", "inspect", "xcrun"])
         self.assertEqual(list(self.root.glob("auth-*")), [])
         self.assertNotIn("synthetic-not-a-real-key", (self.root / "upload-receipt.json").read_text())

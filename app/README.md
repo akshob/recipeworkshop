@@ -85,9 +85,10 @@ python3 ci/catalog-check.py
 ```
 
 The [internal TestFlight workflow](../.github/workflows/testflight.yml) is
-manual. Only a successful full push run on the exact candidate commit can
-qualify. See [iOS release setup](ios/README.md#internal-testflight) for
-the owner approval and internal-only distribution requirements.
+manual. An exact main push is required. GitHub-confirmed runner acquisition
+failures are reported as missing coverage, not test failures or passes.
+If GitHub cannot schedule the upload itself, the owner can run the same
+release checks and internal-only export on a [trusted Mac](ios/README.md#trusted-mac-fallback).
 
 ## Still gated
 

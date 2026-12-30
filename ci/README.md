@@ -11,14 +11,58 @@ Obsolete CI is cancelled. iPhone and Duo run in separate hosted matrix jobs,
 in parallel with Android, with no matrix fail-fast and at most two concurrent
 iOS jobs. Each iOS destination is bounded to 50 minutes and has independent
 cache/restore keys and destination/SHA/attempt-qualified test artifacts.
-The `ios` aggregate dependency must succeed for **Release checks** to pass;
-the release guard also requires both named destination jobs individually.
+The `ios` aggregate dependency is checked against the individual matrix jobs,
+not trusted by result string alone. **Release checks** and the release guard
+accept actual passes or the narrowly proven hosted acquisition gaps described
+below; each named destination is still required as a real job record.
 
 Actions are commit-pinned (annotated tags peeled to commits), checkouts do not
 retain credentials, and tokens are read-only. PRs receive no service/signing
 secrets. Main and PR checks use scoped tool/dependency caches; signing uses no
 native cache or PR artifact. Nothing here publishes Pages, a feed, or a Worker.
 The website build explicitly uses an empty base URL for the custom apex domain.
+
+## Positively verified hosted runner acquisition gaps
+
+Only a completed/cancelled test lane is nonblocking when **all** of the
+following evidence is fetched read-only from GitHub and verified:
+
+- The job belongs to the exact run, attempt and SHA and has the expected name
+  and hosted runner label. It has `runner_id=0`, empty runner/group names,
+  group ID zero and an explicitly empty step list: no runner ever picked it up.
+- Its Check Run is bound to the same job URL, name, SHA and check suite, and was
+  issued by GitHub Actions (`github-actions`, app ID 15368, owner `github`).
+- The full annotation list contains exactly one failure annotation at `.github`,
+  bound to that SHA, with this **exact** message:
+  `The job was not acquired by Runner of type hosted even after multiple attempts`.
+
+No heuristic based on `needs.ios.result=abandoned`, a cancelled conclusion,
+elapsed time or empty runner fields is sufficient. `ci_evidence.py` fetches
+attempt-specific jobs and Check Runs/annotations; mismatched identities,
+missing/duplicate/skipped required jobs, unknown annotations, partial lists,
+unverified API responses and read failures block. Actual failures, timeouts
+after pickup and manual cancellations remain blocking. A matrix result may be
+non-success only if every nonpassing child has this proof; an actual failed
+child cannot hide behind an unavailable sibling. PR-routed-out lanes may still
+be skipped normally, but required lanes may not.
+
+The routing **Checks** job and **Release checks** policy job must actually pass;
+they never receive acquisition-gap exceptions. Required coverage gaps emit
+warnings and a step summary and remain `missing_coverage`, not test passes.
+The workflow's overall conclusion may remain non-success when jobs were not
+acquired: no conclusions are rewritten and no `continue-on-error` is added.
+CI read permissions stay read-only; only the aggregator adds `actions: read`
+and `checks: read` to `contents: read`. TestFlight also needs `checks: read`.
+
+`Release checks` runs `ci/ci_evidence.py aggregate` and writes
+`$RUNNER_TEMP/ci-coverage.json`. A read-only audit of a specific completed
+attempt can be reproduced locally (it reports blockers and exits nonzero
+when any remain; this is not a delivery approval):
+
+```sh
+python3 ci/ci_evidence.py audit --repo OWNER/REPO --run RUN_ID --attempt ATTEMPT \
+  --report /tmp/ci-coverage.json
+```
 
 ## Coverage and limits
 
@@ -30,7 +74,7 @@ The website build explicitly uses an empty base URL for the custom apex domain.
   The demo JSON belongs only to the UI-test runner, never the shipped app.
 - Android: unit, Debug/unsigned Release build, lint, smoke-driver host tests,
   then the owner's accessibility-driven smoke with a prebuilt Debug APK on the
-  disposable hosted emulator at `emulator-5554`. It clears only that Debug
+  disposable API 35 AOSP automated test device at `emulator-5554`. It clears only that Debug
   application's state. No device discovery or instrumentation-task placeholder.
   Current device journey covers meal selection, recipe, save, process death,
   relaunch and Saved; it does not establish physical posture/accessibility fidelity.
@@ -74,6 +118,8 @@ cannot substitute for the two destinations. Cache classification must be
 confirmed independently for each destination from its logs, not inferred from
 speed. Grouped script phases are explicitly reported as grouped,
 not fabricated simulator-boot/UI splits. No timing acceptance is claimed yet.
+Verified acquisition gaps never qualify as successful timing samples;
+`timings.py` and the strict `jobs_pass` predicate still require actual passes.
 
 ## Offline unsigned preflight on an Xcode 27.2 Mac
 
@@ -111,13 +157,45 @@ Protected secrets: this app's `ASC_KEY_ID`, `ASC_ISSUER_ID`, `ASC_KEY_P8`.
 No credentials from other apps. Store the age private identity outside GitHub;
 test owner decryption before the first release.
 
-The exact checked-out SHA must have a completed successful **push** CI on main,
-in this repository and workflow, with every required job actually successful in
-the current CI attempt, including **iOS iPhone**, **iOS Duo** and **Android**.
+The exact checked-out SHA must have completed **push** CI on main in this
+repository and workflow, with each required job actually successful or having
+the positive hosted-acquisition proof above in the current attempt, including
+**iOS iPhone**, **iOS Duo** and **Android**. **Checks** and **Release checks**
+must actually pass. The guard queries completed runs, not only overall-success
+runs, and rechecks the current attempt before returning eligibility.
 No ancestor, docs-only, manual-CI, fork, skipped-lane or
 nonowner-rerun exceptions. Recheck after environment approval, before signing,
 and immediately before upload. A signing archive must come from the same
 workflow attempt, a clean Git checkout, and never an unsigned snapshot.
+
+### Shared guard interfaces
+
+The owner/SHA checks and administrator approval are independent of CI
+eligibility. A CI report is **not** permission to sign, provision or upload.
+Workflow entry points still enforce `release_context`; a separately maintained
+local delivery path must enforce its own owner, exact-main, clean-checkout and
+explicit approval controls before using CI evidence.
+
+- `release_context(env, sha) -> repo`: unchanged owner dispatch/rerun,
+  `refs/heads/main`, repository and immutable-SHA checks.
+- `verify(repo, sha, get=api) -> str`: backward-compatible CI URL return type.
+  Emits warnings/summary if there are verified missing-coverage gaps. Raises
+  on blocking or unverified evidence. This function alone is CI policy, not an
+  owner/admin approval check.
+- `verify_report(repo, sha, get=api) -> dict`: structured CI evidence with
+  `ci_eligibility` (`eligible_all_passed` or `eligible_with_runner_gaps`),
+  `ci_url`, `sha`, `run_id`, `run_attempt`, `workflow_conclusion`, `coverage`,
+  `passed`, `missing_coverage`, `runner_unavailable` proof records, empty
+  `blocked`, and `release_approval: "not_assessed"`.
+- `jobs_pass(jobs) -> bool`: unchanged strict all-pass coverage predicate.
+  `eligible(run, repo, sha, workflow_id)` remains the strict successful-run
+  identity predicate, not a substitute for the full gate.
+
+CLI: `python3 ci/release-guard.py FULL_SHA --report /tmp/ci-eligibility.json`.
+Its existing workflow owner/SHA/checkout checks are retained. The protected
+`testflight` environment and its administrator/reviewer approval requirements
+remain separate and unchanged. API access is GET-only; credentials and
+annotation response bodies are not printed.
 
 Export uses `destination=export` and `testFlightInternalTestingOnly=true`.
 Inspect the cloud-signed IPA (resources, identity, Apple signing requirement,

@@ -247,13 +247,17 @@ def inspect_signed(app, expected, team):
             "Expired distribution profile")
 
 
-def gated(expected):
-    require(expected.get("source_kind") == "git", "Unsigned snapshots can never enter the signing lane")
-    # Load the same guard used by the workflow, including rerun actor checks.
+def release_guard():
     import importlib.util
     spec = importlib.util.spec_from_file_location("release_guard", ROOT / "ci/release-guard.py")
     guard = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(guard)
+    return guard
+
+
+def gated(expected):
+    require(expected.get("source_kind") == "git", "Unsigned snapshots can never enter the signing lane")
+    guard = release_guard()
     repo = guard.release_context(os.environ, expected["sha"])
     require(os.environ.get("GITHUB_ACTIONS") == "true", "Upload is hosted-workflow only")
     require(
@@ -268,6 +272,41 @@ def gated(expected):
                    "--", "app/ios", "app/ios-core", "app/shared", "ci", ".github")
     require(not changes, "Release inputs differ from the immutable checkout")
     return guard.verify(repo, expected["sha"])
+
+
+def owner_mac_gate(sha):
+    # An operator-owned Mac is not a public-repository Actions runner.
+    require(sys.platform == "darwin" and not os.environ.get("CI") and not os.environ.get("GITHUB_ACTIONS"),
+            "Direct delivery requires a trusted Mac outside CI")
+    require(re.fullmatch(r"[a-f0-9]{40}", sha or ""), "Supply the full owner-approved main SHA")
+    require(text("git", "-C", ROOT, "rev-parse", "HEAD") == sha, "Checkout differs from approved SHA")
+    require(not text("git", "-C", ROOT, "status", "--porcelain"), "Use a clean checkout")
+    require(os.environ.get("IOS_BUNDLE_ID") == "in.recipeworkshop.app", "Unexpected app identity")
+    guard = release_guard()
+    repo = "akshob/recipeworkshop"
+    require(guard.api("user").get("login") == repo.split("/")[0], "Only the repository owner may release")
+    require(guard.api(f"repos/{repo}/commits/main").get("sha") == sha, "Not the current main commit")
+    return guard.verify(repo, sha)
+
+
+def mac_upload(args):
+    require(not args.unsigned_snapshot and not args.bundle_id and args.build_number,
+            "Direct delivery requires a new build number and no snapshot or bundle override")
+    key_path = Path(os.environ.pop("ASC_KEY_PATH", ""))
+    require(not os.environ.get("ASC_KEY_P8") and key_path.is_absolute() and key_path.is_file()
+            and not key_path.is_symlink() and not key_path.resolve().is_relative_to(ROOT)
+            and key_path.stat().st_uid == os.getuid() and key_path.stat().st_mode & 0o077 == 0,
+            "Set ASC_KEY_PATH to an owner-only key outside the checkout, not ASC_KEY_P8")
+    owner_mac_gate(args.approved_sha)
+    archive(args)  # Always rebuild; never adopt an existing developer or CI archive.
+
+    def check(expected):
+        require(expected.get("source_kind") == "git" and expected.get("sha") == args.approved_sha
+                and expected.get("bundle_id") == os.environ.get("IOS_BUNDLE_ID")
+                and expected.get("build") == args.build_number, "Unexpected local release candidate")
+        return owner_mac_gate(args.approved_sha)
+
+    upload(args.work, gate=check, key_path=key_path)
 
 
 def retain_symbols(work, expected):
@@ -285,12 +324,13 @@ def retain_symbols(work, expected):
     return encrypted
 
 
-def upload(work):
+def upload(work, *, gate=None, key_path=None):
     # Remove private material before *any* validation or GitHub subprocess is started.
     key_material = os.environ.pop("ASC_KEY_P8", "")
     validate(work)
     expected = metadata(work)
-    ci_url = gated(expected)
+    check = gate or gated
+    ci_url = check(expected)
     team = os.environ.get("IOS_TEAM_ID", "")
     options = export_options(team)
     key_id = os.environ.get("ASC_KEY_ID", "")
@@ -300,6 +340,8 @@ def upload(work):
         r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
         issuer,
     ), "Invalid ASC issuer")
+    if key_path is not None:
+        key_material = key_path.read_text()
     require(key_material.startswith("-----BEGIN PRIVATE KEY-----"), "Missing ASC key")
     require(re.fullmatch(r"[1-9][0-9]+", os.environ.get("IOS_ASC_APP_ID", "")), "Missing ASC app ID")
     retain_symbols(work, expected)  # Mandatory before any upload, not a best-effort public artifact.
@@ -321,7 +363,8 @@ def upload(work):
         with tempfile.TemporaryDirectory(dir=work, prefix="inspection-") as inspection:
             app = unpack_ipa(ipas[0], Path(inspection))
             inspect_signed(app, expected, team)  # Inspect the actual signed payload before upload.
-        gated(expected)  # Recheck exact CI and rerun context immediately before upload.
+            check_symbols(work / "RecipeWorkshop.xcarchive", app)
+        check(expected)  # Recheck the same delivery policy immediately before upload.
         upload_env = os.environ.copy()
         upload_env.pop("GH_TOKEN", None)
         upload_env.pop("GITHUB_TOKEN", None)
@@ -338,7 +381,7 @@ def upload(work):
             "xcrun", "altool", "--upload-app", "-f", ipas[0], "-t", "ios",
             "--apiKey", key_id, "--apiIssuer", issuer, env=upload_env,
         )
-        receipt = expected | {"ci_url": ci_url, "upload": "accepted"}
+        receipt = expected | {"ci_url": ci_url, "upload": "accepted", "delivery": "mac" if key_path else "hosted"}
         (work / "upload-receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         print(f"Upload accepted: {expected['bundle_id']} {expected['version']} ({expected['build']})")
         # Read-only, bounded exact-build processing verification. No invitations/group mutation.
@@ -352,13 +395,19 @@ def upload(work):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("archive", "validate", "upload"))
+    parser.add_argument("command", choices=("archive", "validate", "upload", "mac-upload"))
+    parser.add_argument("--approved-sha", help="Explicit owner authorization for this exact main commit on a trusted Mac")
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--bundle-id")
     parser.add_argument("--build-number")
     parser.add_argument("--unsigned-snapshot", action="store_true",
                         help="Offline, no Git required, records no SHA and is never signable")
     args = parser.parse_args()
+    if args.command == "mac-upload":
+        mac_upload(args)
+        return
+    if args.approved_sha:
+        parser.error("--approved-sha only applies to mac-upload")
     if args.command != "archive" and (args.unsigned_snapshot or args.bundle_id or args.build_number):
         parser.error("Snapshot/identity/build options are archive-only; validate/upload use the recorded candidate")
     if args.command == "archive":

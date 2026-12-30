@@ -1,13 +1,10 @@
-import json
-import shlex
 import subprocess
-import sys
 import unittest
 
 import yaml
 
-from job_contract import IOS_JOBS, REQUIRED_JOBS
-from test_ci import ROOT
+from job_contract import HOSTED_LABELS, IOS_JOBS, LANE_JOBS, REQUIRED_JOBS
+from test_ci import EvidenceAPI, REPO, ROOT, evidence
 
 
 def workflow(name):
@@ -20,10 +17,14 @@ class WorkflowContracts(unittest.TestCase):
             document = workflow(name)
             self.assertEqual(document["permissions"]["contents"], "read")
             self.assertTrue(all(value == "read" for value in document["permissions"].values()))
-            for job in document["jobs"].values():
+            for job_id, job in document["jobs"].items():
                 self.assertIn(job["runs-on"], ("ubuntu-24.04", "xcode-27"))
                 self.assertIn("timeout-minutes", job)
-                self.assertNotIn("permissions", job)
+                if name == "ci" and job_id == "release-checks":
+                    self.assertEqual(job["permissions"],
+                                     {"contents": "read", "actions": "read", "checks": "read"})
+                else:
+                    self.assertNotIn("permissions", job)
                 for step in job.get("steps", []):
                     if "uses" in step:
                         self.assertRegex(step["uses"], r"^[A-Za-z0-9_./-]+@[0-9a-f]{40}$")
@@ -32,6 +33,7 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_ci_is_automatic_and_no_service_permissions_or_secrets(self):
         document = workflow("ci")
+        self.assertEqual(document["permissions"], {"contents": "read"})
         self.assertEqual(set(document["on"]), {"pull_request", "push"})
         self.assertEqual(document["on"]["push"], {"branches": ["main"]})
         self.assertEqual(document["concurrency"]["cancel-in-progress"], "true")
@@ -45,6 +47,8 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_testflight_is_manual_owner_only_even_on_reruns(self):
         document = workflow("testflight")
+        self.assertEqual(document["permissions"],
+                         {"contents": "read", "actions": "read", "checks": "read"})
         self.assertEqual(set(document["on"]), {"workflow_dispatch"})
         self.assertEqual(document["concurrency"]["cancel-in-progress"], "false")
         for job in document["jobs"].values():
@@ -58,6 +62,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertNotIn("actions/cache@", text)
         self.assertNotIn("download-artifact@", text)
         self.assertIn('ci/release-guard.py "$GITHUB_SHA"', text)
+        self.assertIn('--report "$RUNNER_TEMP/ci-eligibility.json"', text)
         paths = "\n".join(step.get("with", {}).get("path", "")
                           for step in upload["steps"] if "upload-artifact@" in step.get("uses", ""))
         self.assertIn("symbols.tar.gz.age", paths)
@@ -119,6 +124,10 @@ class WorkflowContracts(unittest.TestCase):
         expanded_names.extend(entry["job_name"] for entry in destinations)
         self.assertEqual(len(expanded_names), len(REQUIRED_JOBS))
         self.assertEqual(set(expanded_names), REQUIRED_JOBS)
+        for key, job in jobs.items():
+            names = IOS_JOBS.values() if key == "ios" else (job["name"],)
+            for name in names:
+                self.assertEqual(HOSTED_LABELS[name], [job["runs-on"]])
 
     def test_ios_script_rejects_bad_destinations_before_native_tools(self):
         for args in ([], ["invalid"], ["phone", "duo"]):
@@ -132,9 +141,14 @@ class WorkflowContracts(unittest.TestCase):
 
 
 class AggregateTests(unittest.TestCase):
-    def aggregate(self, event, selected, overrides=None):
+    def aggregate(self, event, selected, overrides=None, configure=None):
         job = workflow("ci")["jobs"]["release-checks"]
         self.assertEqual(job["if"], "always()")
+        step = next(step for step in job["steps"] if "run" in step)
+        self.assertEqual(step["run"],
+                         'python3 ci/ci_evidence.py aggregate --report "$RUNNER_TEMP/ci-coverage.json"')
+        self.assertEqual(step["env"]["RESULTS"], "${{ toJSON(needs) }}")
+        self.assertEqual(step["env"]["GH_TOKEN"], "${{ github.token }}")
         flags = {lane: str(lane in selected).lower()
                  for lane in ("ios", "android", "catalog", "website", "worker")}
         needs = {
@@ -142,16 +156,25 @@ class AggregateTests(unittest.TestCase):
             for lane in flags
         }
         needs["checks"] = {"result": "success", "outputs": flags}
+        api = EvidenceAPI()
+        api.run.update(event=event, status="in_progress", conclusion=None)
+        api.job("Release checks").update(status="in_progress", conclusion=None)
+        for lane, names in LANE_JOBS.items():
+            if lane not in selected:
+                for name in names:
+                    api.job(name).update(conclusion="skipped", steps=[])
         for lane, result in (overrides or {}).items():
             needs[lane]["result"] = result
-        # Execute only the workflow's portable Python assertion with synthetic needs.
-        command = shlex.split(job["steps"][0]["run"])
-        self.assertEqual(command[:2], ["python3", "-c"])
-        return subprocess.run(
-            [sys.executable, *command[1:]], cwd=ROOT,
-            env={"RESULTS": json.dumps(needs), "GITHUB_EVENT_NAME": event},
-            capture_output=True, text=True, timeout=10,
-        ).returncode
+            for name in LANE_JOBS.get(lane, {"Checks"}):
+                api.job(name)["conclusion"] = "cancelled" if result == "abandoned" else result
+        if configure:
+            configure(api)
+        self.last_api = api
+        try:
+            self.last_report = evidence.aggregate(REPO, api.run, needs, event, api)
+        except ValueError:
+            return 1
+        return 0
 
     def test_push_requires_successful_ios_matrix_and_all_other_lanes(self):
         lanes = {"ios", "android", "catalog", "website", "worker"}
@@ -168,6 +191,42 @@ class AggregateTests(unittest.TestCase):
             self.assertEqual(self.aggregate("pull_request", lanes), 0)
         for result in ("failure", "cancelled", "skipped"):
             self.assertNotEqual(self.aggregate("pull_request", {"ios"}, {"ios": result}), 0)
+
+    def test_abandoned_matrix_needs_positive_proof_for_each_nonpassing_job(self):
+        lanes = set(LANE_JOBS)
+        def gaps(api):
+            for name in IOS_JOBS.values():
+                api.gap(name)
+        self.assertEqual(self.aggregate("push", lanes, {"ios": "abandoned"}, gaps), 0)
+        self.assertEqual(set(self.last_report["missing_coverage"]), set(IOS_JOBS.values()))
+        self.assertNotIn("iOS Duo", self.last_report["passed"])
+        self.assertNotEqual(self.aggregate("push", lanes, {"ios": "abandoned"}), 0)
+        def mixed(api):
+            api.job("iOS iPhone")["conclusion"] = "success"
+            api.gap("iOS Duo")
+        self.assertEqual(self.aggregate("push", lanes, {"ios": "failure"}, mixed), 0)
+        self.assertEqual(self.last_report["missing_coverage"], ["iOS Duo"])
+        # A success-only needs value is not a substitute for consistent evidence.
+        self.assertNotEqual(self.aggregate("push", lanes, configure=gaps), 0)
+        self.assertNotEqual(self.aggregate("push", lanes, {"ios": "skipped"}, gaps), 0)
+
+    def test_runner_gap_cannot_cover_an_actual_failure_or_unknown_job(self):
+        lanes = set(LANE_JOBS)
+        def gaps(api):
+            for name in IOS_JOBS.values():
+                api.gap(name)
+        self.assertNotEqual(self.aggregate(
+            "push", lanes, {"ios": "abandoned", "android": "failure"}, gaps
+        ), 0)
+        def wrong(api):
+            gaps(api)
+            api.job("iOS Duo")["name"] = "Wrong iOS job"
+        self.assertNotEqual(self.aggregate("push", lanes, {"ios": "abandoned"}, wrong), 0)
+        def manual(api):
+            gaps(api)
+            job = api.job("iOS Duo")
+            api.annotations[job["id"]][0]["message"] = "The operation was canceled."
+        self.assertNotEqual(self.aggregate("push", lanes, {"ios": "abandoned"}, manual), 0)
 
 
 if __name__ == "__main__":

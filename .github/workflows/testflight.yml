@@ -6,6 +6,7 @@ on:
 permissions:
   contents: read
   actions: read
+  checks: read
 
 concurrency:
   group: recipeworkshop-testflight
@@ -25,10 +26,10 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Require exact successful push CI, every lane, current run attempt
+      - name: Require exact main push CI and positively verify any hosted runner gaps
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 ci/release-guard.py "$GITHUB_SHA"
+        run: python3 ci/release-guard.py "$GITHUB_SHA" --report "$RUNNER_TEMP/ci-eligibility.json"
 
   upload:
     name: Upload internal-only build

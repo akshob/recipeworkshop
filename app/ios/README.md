@@ -8,8 +8,11 @@ included. The internal TestFlight workflow requires owner setup before upload.
 ## Internal TestFlight
 
 Use the manual **iOS internal TestFlight** workflow only for a reviewed
-`main` commit with a successful full push CI run on that exact SHA. No
-ancestor, PR-only run, skipped lane or local archive qualifies. The owner
+`main` commit with completed push CI on that exact SHA. A job that GitHub
+confirms never acquired a runner is reported as unavailable. That does not
+count as a test pass or prevent internal delivery. A real test failure,
+timeout after runner pickup, manual cancellation, skipped job, missing
+evidence, ancestor, PR-only run or developer archive does not qualify. The owner
 must start the workflow and any reruns. The current lane accepts only an
 empty catalog, and sets Apple's `testFlightInternalTestingOnly` option.
 
@@ -41,6 +44,32 @@ artifacts to a public issue or use them in the distribution workflow.
    private key outside GitHub. Set environment secrets `ASC_KEY_ID`,
    `ASC_ISSUER_ID`, and `ASC_KEY_P8` for authorized cloud signing and App Store
    Connect access. Do not put private data in the source or share another app's key.
+
+### Trusted Mac fallback
+
+If the upload job itself cannot obtain an Xcode runner, do not wait on that
+pool. Confirm no upload is running or already present in App Store Connect.
+Cancel any still-queued upload before switching paths. Run this manually on
+a trusted Mac, **never** on PR input or as a public self-hosted runner.
+
+Use a fresh checkout of `akshob/recipeworkshop` at the approved `main` SHA,
+Xcode 27.2, XcodeGen 2.46.0, `age`, `gh` authenticated as the repository owner
+and a Python environment with `app/ios/tools/requirements-testflight.txt`.
+Supply the four release variables above, `ASC_KEY_ID`, `ASC_ISSUER_ID` and
+`ASC_KEY_PATH` (absolute path to an owner-only `.p8` file outside the repo).
+Do not export `ASC_KEY_P8` on this path. Set `APPROVED_SHA` to the full
+reviewed commit and `NEW_BUILD` to an unused increasing three-part build number.
+
+```sh
+work=$(mktemp -d)/candidate
+bash app/ios/tools/testflight.sh mac-upload --approved-sha "$APPROVED_SHA" \
+  --build-number "$NEW_BUILD" --work "$work"
+```
+
+This separate owner action checks GitHub identity, exact `main` and CI evidence,
+builds a fresh archive, and repeats the checks before signing and upload. It
+does not dispatch GitHub Actions. Keep the encrypted symbols and receipts in
+private storage; remove the temporary archive and IPA when finished.
 
 ### After approval
 
