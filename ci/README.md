@@ -7,10 +7,9 @@ changes also run Worker tests. Posts run website/catalog, not native builds.
 Every main push runs **Checks, iOS iPhone, iOS Duo, Android, Catalog, Website,
 Worker**, then **Release checks**. Keep the matrix names synchronized with
 `job_contract.py`, shared by the exact-SHA release guard and timing tool.
-Obsolete CI is cancelled. iPhone and Duo run in separate hosted matrix jobs,
-in parallel with Android, with no matrix fail-fast and at most two concurrent
-iOS jobs. Each iOS destination is bounded to 50 minutes and has independent
-cache/restore keys and destination/SHA/attempt-qualified test artifacts.
+Obsolete CI is cancelled. iPhone and Duo have separate matrix jobs in parallel
+with Android, without fail-fast. On main, GitHub runs portable Swift checks
+and verifies native results; on PRs, simulator jobs use hosted Xcode only.
 The `ios` aggregate dependency is checked against the individual matrix jobs,
 not trusted by result string alone. **Release checks** and the release guard
 accept actual passes or the narrowly proven hosted acquisition gaps described
@@ -21,6 +20,38 @@ retain credentials, and tokens are read-only. PRs receive no service/signing
 secrets. Main and PR checks use scoped tool/dependency caches; signing uses no
 native cache or PR artifact. Nothing here publishes Pages, a feed, or a Worker.
 The website build explicitly uses an empty base URL for the custom apex domain.
+
+## Main push: trusted native results
+
+The hosted `xcode-27` pool can abandon queued jobs before any step starts.
+Even a correct release summary cannot change GitHub's overall conclusion for
+such a run. On `main`, Ubuntu runs Swift package checks and waits up to 30
+minutes for the owner to report both native suites. The hosted job has no
+connection to the Mac. It reads commit statuses for its exact SHA, destination,
+workflow run ID and attempt. A stale, missing, failed, malformed or non-owner
+result cannot satisfy the check. A rerun requires new simulator results.
+
+The owner's private verifier handles trusted local pushes. It checks that
+the run is an owner-triggered push of the locally pushed `main` commit and
+tests the committed app inputs on isolated simulators, one at a time. Only
+the status and test counts go back to GitHub, not screenshots or logs. Never
+attach the Mac as a self-hosted runner or run code supplied by a public PR.
+
+For a push from a different checkout, or if private automation is offline,
+use a reviewed, clean checkout of the current `main` on a trusted Mac with
+Xcode 27.2, XcodeGen 2.46.0, both runtimes and `gh` authenticated as the
+repository owner with commit-status write access. Substitute the active run
+ID and attempt. Run the two commands sequentially, outside GitHub Actions:
+
+```sh
+python3 ci/ios-status.py verify phone --run-id RUN_ID --attempt ATTEMPT
+python3 ci/ios-status.py verify duo --run-id RUN_ID --attempt ATTEMPT
+```
+
+The commands verify the owner and SHA, run `ci/ios-checks.sh` and validate
+the actual XCTest bundle before reporting. They cannot replace an existing
+result. For a failed or interrupted attempt, fix the issue and rerun the full
+workflow. The read-only `wait` mode used in Actions cannot publish statuses.
 
 ## Positively verified hosted runner acquisition gaps
 
@@ -51,8 +82,9 @@ they never receive acquisition-gap exceptions. Required coverage gaps emit
 warnings and a step summary and remain `missing_coverage`, not test passes.
 The workflow's overall conclusion may remain non-success when jobs were not
 acquired: no conclusions are rewritten and no `continue-on-error` is added.
-CI read permissions stay read-only; only the aggregator adds `actions: read`
-and `checks: read` to `contents: read`. TestFlight also needs `checks: read`.
+CI tokens stay read-only: iOS reads statuses, and the aggregator adds
+`actions: read` and `checks: read` to `contents: read`. TestFlight also
+needs `checks: read`.
 
 `Release checks` runs `ci/ci_evidence.py aggregate` and writes
 `$RUNNER_TEMP/ci-coverage.json`. A read-only audit of a specific completed
@@ -87,9 +119,9 @@ python3 ci/ci_evidence.py audit --repo OWNER/REPO --run RUN_ID --attempt ATTEMPT
 The documented hosted image label is `xcode-27`; **Xcode 27.2 (27B52)** and
 **XcodeGen 2.46.0** are required, not silently substituted. Actionlint 1.7.12
 predates that label, so only its exact unknown-label warning is ignored.
-There is no self-hosted fallback. Record successful cold/warm run links and
-timings independently for the parallel destinations before claiming timing
-acceptance; the 50-minute job bounds are not performance evidence. Duo simulator
+Record actual cache hits, misses and run timings separately. On `main`, iOS
+job durations include the wait for private results; they are not simulator
+execution durations. Do not infer simulator speed from these times. Duo simulator
 coverage is not evidence of physical fold/posture transitions.
 
 The script now requires exactly one explicit destination per invocation.

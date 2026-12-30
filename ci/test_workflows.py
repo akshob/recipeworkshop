@@ -3,8 +3,12 @@ import unittest
 
 import yaml
 
-from job_contract import HOSTED_LABELS, IOS_JOBS, LANE_JOBS, REQUIRED_JOBS
+from job_contract import IOS_JOBS, LANE_JOBS, REQUIRED_JOBS, hosted_labels
 from test_ci import EvidenceAPI, REPO, ROOT, evidence
+
+IOS_RUNNER = "${{ github.event_name == 'push' && 'ubuntu-24.04' || 'xcode-27' }}"
+MAIN_IF = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+PR_IF = "github.event_name == 'pull_request'"
 
 
 def workflow(name):
@@ -18,11 +22,16 @@ class WorkflowContracts(unittest.TestCase):
             self.assertEqual(document["permissions"]["contents"], "read")
             self.assertTrue(all(value == "read" for value in document["permissions"].values()))
             for job_id, job in document["jobs"].items():
-                self.assertIn(job["runs-on"], ("ubuntu-24.04", "xcode-27"))
+                if name == "ci" and job_id == "ios":
+                    self.assertEqual(job["runs-on"], IOS_RUNNER)
+                else:
+                    self.assertIn(job["runs-on"], ("ubuntu-24.04", "xcode-27"))
                 self.assertIn("timeout-minutes", job)
                 if name == "ci" and job_id == "release-checks":
                     self.assertEqual(job["permissions"],
                                      {"contents": "read", "actions": "read", "checks": "read"})
+                elif name == "ci" and job_id == "ios":
+                    self.assertEqual(job["permissions"], {"contents": "read", "statuses": "read"})
                 else:
                     self.assertNotIn("permissions", job)
                 for step in job.get("steps", []):
@@ -99,6 +108,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(strategy["fail-fast"], "false")
         self.assertEqual(strategy["max-parallel"], "2")
         self.assertEqual(ios["timeout-minutes"], "50")
+        self.assertGreaterEqual(int(ios["timeout-minutes"]), 35)
         self.assertEqual(ios["name"], "${{ matrix.job_name }}")
         destinations = strategy["matrix"]["include"]
         self.assertEqual(len(destinations), 2)
@@ -113,9 +123,10 @@ class WorkflowContracts(unittest.TestCase):
             for key in cache["with"][field].splitlines():
                 self.assertIn("${{ matrix.destination }}", key)
                 self.assertIn("${{ github.ref }}", key)
+                self.assertIn("${{ github.event_name }}", key)
         artifact = next(step for step in ios["steps"]
                         if step.get("uses", "").startswith("actions/upload-artifact@"))
-        self.assertEqual(artifact["if"], "always()")
+        self.assertEqual(artifact["if"], "always() && github.event_name == 'pull_request'")
         for value in ("${{ matrix.destination }}", "${{ github.sha }}", "${{ github.run_attempt }}"):
             self.assertIn(value, artifact["with"]["name"])
         self.assertEqual(artifact["with"]["path"],
@@ -127,7 +138,50 @@ class WorkflowContracts(unittest.TestCase):
         for key, job in jobs.items():
             names = IOS_JOBS.values() if key == "ios" else (job["name"],)
             for name in names:
-                self.assertEqual(HOSTED_LABELS[name], [job["runs-on"]])
+                for event in ("push", "pull_request"):
+                    runner = ("ubuntu-24.04" if event == "push" else "xcode-27") if key == "ios" else job["runs-on"]
+                    self.assertEqual(hosted_labels(name, event), [runner])
+
+    def test_main_portable_split_and_required_bounded_status_wait(self):
+        ios = workflow("ci")["jobs"]["ios"]
+        self.assertEqual(ios["runs-on"], IOS_RUNNER)
+        self.assertNotIn("GH_TOKEN", ios["env"])
+        self.assertNotIn("DEVELOPER_DIR", ios["env"])
+        steps = ios["steps"]
+        phone = next(step for step in steps if "Portable phone" in step.get("name", ""))
+        duo = next(step for step in steps if "Portable Duo" in step.get("name", ""))
+        self.assertEqual(phone["if"], MAIN_IF + " && matrix.destination == 'phone'")
+        self.assertEqual(duo["if"], MAIN_IF + " && matrix.destination == 'duo'")
+        self.assertIn("swift test --package-path app/ios-core\n", phone["run"])
+        self.assertIn("swift test --package-path app/ios\n", phone["run"])
+        self.assertNotIn("-c release", phone["run"])
+        self.assertIn("swift test --package-path app/ios -c release", duo["run"])
+        self.assertIn("swiftc -frontend -parse\n", duo["run"])
+        self.assertIn("swiftc -frontend -parse -D DEBUG", duo["run"])
+        for directory in ("app/ios/Sources", "app/ios/Tests", "app/ios/UITests",
+                          "app/ios-core/Sources", "app/ios-core/Tests"):
+            self.assertEqual(duo["run"].count(directory), 2)
+        for step in (phone, duo):
+            self.assertIn("set -euo pipefail", step["run"])
+            self.assertNotIn("|| true", step["run"])
+        wait = next(step for step in steps if "ci/ios-status.py wait" in step.get("run", ""))
+        self.assertEqual(wait["if"], MAIN_IF)
+        self.assertEqual(wait["run"], 'python3 ci/ios-status.py wait "$IOS_DESTINATION"')
+        self.assertEqual(wait["env"], {"GH_TOKEN": "${{ github.token }}"})
+        self.assertEqual(wait["timeout-minutes"], "35")
+        self.assertLess(int(wait["timeout-minutes"]), int(ios["timeout-minutes"]))
+        self.assertEqual([step for step in steps if "GH_TOKEN" in step.get("env", {})], [wait])
+        self.assertNotIn("continue-on-error", ios)
+        for step in steps:
+            self.assertNotIn("continue-on-error", step)
+        native = next(step for step in steps if step.get("run") == 'bash ci/ios-checks.sh "$IOS_DESTINATION"')
+        self.assertEqual(native["if"], PR_IF)
+        self.assertEqual(native["env"]["DEVELOPER_DIR"], "/Applications/Xcode_27.2.app/Contents/Developer")
+        self.assertNotIn("GH_TOKEN", native["env"])
+        # No new artifact or distribution uploader is added for the main proxy jobs.
+        uploads = [step for step in steps if "upload" in step.get("uses", "")]
+        self.assertEqual(len(uploads), 1)
+        self.assertEqual(uploads[0]["if"], "always() && github.event_name == 'pull_request'")
 
     def test_ios_script_rejects_bad_destinations_before_native_tools(self):
         for args in ([], ["invalid"], ["phone", "duo"]):
@@ -156,7 +210,7 @@ class AggregateTests(unittest.TestCase):
             for lane in flags
         }
         needs["checks"] = {"result": "success", "outputs": flags}
-        api = EvidenceAPI()
+        api = EvidenceAPI(event=event)
         api.run.update(event=event, status="in_progress", conclusion=None)
         api.job("Release checks").update(status="in_progress", conclusion=None)
         for lane, names in LANE_JOBS.items():
@@ -197,18 +251,45 @@ class AggregateTests(unittest.TestCase):
         def gaps(api):
             for name in IOS_JOBS.values():
                 api.gap(name)
-        self.assertEqual(self.aggregate("push", lanes, {"ios": "abandoned"}, gaps), 0)
-        self.assertEqual(set(self.last_report["missing_coverage"]), set(IOS_JOBS.values()))
-        self.assertNotIn("iOS Duo", self.last_report["passed"])
-        self.assertNotEqual(self.aggregate("push", lanes, {"ios": "abandoned"}), 0)
         def mixed(api):
             api.job("iOS iPhone")["conclusion"] = "success"
             api.gap("iOS Duo")
-        self.assertEqual(self.aggregate("push", lanes, {"ios": "failure"}, mixed), 0)
-        self.assertEqual(self.last_report["missing_coverage"], ["iOS Duo"])
-        # A success-only needs value is not a substitute for consistent evidence.
-        self.assertNotEqual(self.aggregate("push", lanes, configure=gaps), 0)
-        self.assertNotEqual(self.aggregate("push", lanes, {"ios": "skipped"}, gaps), 0)
+        for event in ("push", "pull_request"):
+            with self.subTest(event=event):
+                self.assertEqual(self.aggregate(event, lanes, {"ios": "abandoned"}, gaps), 0)
+                self.assertEqual(set(self.last_report["missing_coverage"]), set(IOS_JOBS.values()))
+                self.assertNotIn("iOS Duo", self.last_report["passed"])
+                self.assertNotEqual(self.aggregate(event, lanes, {"ios": "abandoned"}), 0)
+                self.assertEqual(self.aggregate(event, lanes, {"ios": "failure"}, mixed), 0)
+                self.assertEqual(self.last_report["missing_coverage"], ["iOS Duo"])
+                # A success-only needs value is not a substitute for consistent evidence.
+                self.assertNotEqual(self.aggregate(event, lanes, configure=gaps), 0)
+                self.assertNotEqual(self.aggregate(event, lanes, {"ios": "skipped"}, gaps), 0)
+
+    def test_picked_up_linux_test_or_status_wait_failures_and_timeouts_are_blocking(self):
+        for result in ("failure", "timed_out", "cancelled"):
+            def picked_up(api):
+                api.job("iOS iPhone")["conclusion"] = "success"
+                api.job("iOS Duo").update(
+                    conclusion=result, steps=[
+                        {"name": "Portable checks", "conclusion": "success"},
+                        {"name": "Require trusted external simulator evidence", "conclusion": result},
+                    ],
+                )
+            with self.subTest(result=result):
+                self.assertNotEqual(self.aggregate(
+                    "push", set(LANE_JOBS), {"ios": "failure"}, picked_up
+                ), 0)
+
+    def test_old_xcode_main_gaps_and_ubuntu_pr_gaps_are_not_accepted(self):
+        for event, wrong in (("push", ["xcode-27"]), ("pull_request", ["ubuntu-24.04"])):
+            def wrong_labels(api):
+                for name in IOS_JOBS.values():
+                    api.gap(name)["labels"] = wrong
+            with self.subTest(event=event):
+                self.assertNotEqual(self.aggregate(
+                    event, set(LANE_JOBS), {"ios": "abandoned"}, wrong_labels
+                ), 0)
 
     def test_runner_gap_cannot_cover_an_actual_failure_or_unknown_job(self):
         lanes = set(LANE_JOBS)

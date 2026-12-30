@@ -52,12 +52,14 @@ jobs:
             job_name: iOS iPhone
           - destination: duo
             job_name: iOS Duo
-    # GitHub-hosted Xcode image only; never route public PRs to a personal runner.
-    runs-on: xcode-27
+    # Main uses hosted portable checks plus trusted simulator statuses.
+    # PRs retain GitHub-hosted native checks, never a personal runner.
+    runs-on: ${{ github.event_name == 'push' && 'ubuntu-24.04' || 'xcode-27' }}
     timeout-minutes: 50
+    permissions:
+      contents: read
+      statuses: read
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-      HOMEBREW_NO_AUTO_UPDATE: '1'
       IOS_DESTINATION: ${{ matrix.destination }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -68,11 +70,39 @@ jobs:
           path: |
             app/ios-core/.build
             app/ios/.build
-          key: swift-${{ runner.os }}-xcode27.2-${{ matrix.destination }}-${{ github.ref }}-${{ hashFiles('app/ios-core/Package.swift', 'app/ios/Package.swift', 'app/ios-core/**/*.swift', 'app/ios/**/*.swift') }}
-          restore-keys: swift-${{ runner.os }}-xcode27.2-${{ matrix.destination }}-${{ github.ref }}-
-      - run: bash ci/ios-checks.sh "$IOS_DESTINATION"
+          key: swift-${{ runner.os }}-${{ github.event_name }}-${{ matrix.destination }}-${{ github.ref }}-${{ hashFiles('app/ios-core/Package.swift', 'app/ios/Package.swift', 'app/ios-core/**/*.swift', 'app/ios/**/*.swift') }}
+          restore-keys: swift-${{ runner.os }}-${{ github.event_name }}-${{ matrix.destination }}-${{ github.ref }}-
+      - name: Portable phone core and Debug policy tests
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.destination == 'phone'
+        run: |
+          set -euo pipefail
+          swift --version
+          swift test --package-path app/ios-core
+          swift test --package-path app/ios
+      - name: Portable Duo Release policy and all iOS Swift syntax
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.destination == 'duo'
+        run: |
+          set -euo pipefail
+          swift --version
+          swift test --package-path app/ios -c release
+          find app/ios/Sources app/ios/Tests app/ios/UITests app/ios-core/Sources app/ios-core/Tests \
+            -name '*.swift' -print0 | xargs -0 -r swiftc -frontend -parse
+          find app/ios/Sources app/ios/Tests app/ios/UITests app/ios-core/Sources app/ios-core/Tests \
+            -name '*.swift' -print0 | xargs -0 -r swiftc -frontend -parse -D DEBUG
+      - name: Require trusted external simulator evidence for this destination
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        timeout-minutes: 35
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/ios-status.py wait "$IOS_DESTINATION"
+      - name: Native hosted simulator checks for pull requests
+        if: github.event_name == 'pull_request'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: bash ci/ios-checks.sh "$IOS_DESTINATION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
+        if: always() && github.event_name == 'pull_request'
         with:
           name: ios-${{ matrix.destination }}-tests-${{ github.sha }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/RecipeWorkshop-${{ matrix.destination }}.xcresult

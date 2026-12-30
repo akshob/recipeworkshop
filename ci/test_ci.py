@@ -8,7 +8,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from job_contract import HOSTED_LABELS, IOS_JOBS, NATIVE_JOBS, REQUIRED_JOBS, RUNNER_GAP_JOBS
+from job_contract import (
+    HOSTED_LABELS, IOS_JOBS, NATIVE_JOBS, REQUIRED_JOBS, RUNNER_GAP_JOBS,
+    hosted_labels,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,9 +34,10 @@ REPO = "owner/recipeworkshop"
 
 class EvidenceAPI:
     """Synthetic GitHub API evidence; no authentication, jobs or hosted writes."""
-    def __init__(self):
+    def __init__(self, event="push"):
         self.run = dict(
-            id=3, run_attempt=2, head_sha=SHA, event="push", head_branch="main",
+            id=3, run_attempt=2, head_sha=SHA, event=event,
+            head_branch="main" if event == "push" else "feature",
             status="completed", conclusion="success", path=evidence.WORKFLOW, workflow_id=7,
             repository={"full_name": REPO}, head_repository={"full_name": REPO},
             triggering_actor={"login": "owner"}, check_suite_id=9,
@@ -50,7 +54,7 @@ class EvidenceAPI:
             self.jobs.append(dict(
                 id=job_id, name=name, status="completed", conclusion="success",
                 run_id=3, run_attempt=2, head_sha=SHA, html_url=html_url,
-                check_run_url=check_url, labels=HOSTED_LABELS[name],
+                check_run_url=check_url, labels=hosted_labels(name, event),
                 runner_id=1, runner_name="GitHub Actions 1", runner_group_id=0,
                 runner_group_name="GitHub Actions", steps=[{"name": "Run tests"}],
             ))
@@ -256,7 +260,7 @@ class GuardTests(unittest.TestCase):
         for name in REQUIRED_JOBS:
             api = EvidenceAPI()
             api.run["conclusion"] = "failure"
-            api.gap("iOS Duo")
+            api.gap("Catalog")
             job = api.job(name)
             job.update(conclusion="failure")
             with self.subTest(name=name):
@@ -294,11 +298,28 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             guard.verify_report(REPO, SHA, get)
 
+    def test_main_ios_rejects_old_xcode_evidence_but_preserves_proven_ubuntu_gaps(self):
+        for name in IOS_JOBS.values():
+            api = EvidenceAPI()
+            api.gap(name)["labels"] = ["xcode-27"]
+            with self.assertRaises(ValueError):
+                guard.verify_report(REPO, SHA, api)
+            self.assertFalse(any("/check-runs/" in path for path in api.calls))
+            api = EvidenceAPI()
+            api.gap(name)
+            report = guard.verify_report(REPO, SHA, api)
+            self.assertEqual(report["missing_coverage"], [name])
+            self.assertNotIn(name, report["passed"])
+            api = EvidenceAPI()
+            api.job(name)["labels"] = ["xcode-27"]
+            with self.assertRaises(ValueError):
+                guard.verify_report(REPO, SHA, api)
+
 
 class HostedEvidenceTests(unittest.TestCase):
     def setUp(self):
         self.api = EvidenceAPI()
-        self.job = self.api.gap("iOS Duo")
+        self.job = self.api.gap("Catalog")
         self.check = self.api.checks[self.job["id"]]
         self.annotation = self.api.annotations[self.job["id"]][0]
 
@@ -307,11 +328,39 @@ class HostedEvidenceTests(unittest.TestCase):
 
     def test_exact_positive_hosted_acquisition_proof(self):
         proof = self.proof()
-        self.assertEqual(proof["job"], "iOS Duo")
+        self.assertEqual(proof["job"], "Catalog")
         report = guard.verify_report(REPO, SHA, self.api)
         self.assertEqual(report["coverage"], "incomplete")
-        self.assertEqual(report["missing_coverage"], ["iOS Duo"])
-        self.assertNotIn("iOS Duo", report["passed"])
+        self.assertEqual(report["missing_coverage"], ["Catalog"])
+        self.assertNotIn("Catalog", report["passed"])
+
+    def test_ios_runner_labels_and_gap_policy_are_event_specific(self):
+        for name in IOS_JOBS.values():
+            self.assertEqual(hosted_labels(name, "push"), ["ubuntu-24.04"])
+            self.assertEqual(hosted_labels(name, "pull_request"), ["xcode-27"])
+            for event, wrong in (("push", ["xcode-27"]), ("pull_request", ["ubuntu-24.04"])):
+                api = EvidenceAPI(event=event)
+                job = api.gap(name)
+                self.assertEqual(evidence.runner_unavailable(job, api.run, REPO, api)["job"], name)
+                job["labels"] = wrong
+                with self.assertRaisesRegex(ValueError, "event-specific"):
+                    evidence.runner_unavailable(job, api.run, REPO, api)
+        for event in ("workflow_dispatch", "", None):
+            with self.assertRaises(ValueError):
+                hosted_labels("iOS Duo", event)
+
+    def test_successful_jobs_also_need_correct_main_and_pr_runner_labels(self):
+        for event, expected, wrong in (
+            ("push", ["ubuntu-24.04"], ["xcode-27"]),
+            ("pull_request", ["xcode-27"], ["ubuntu-24.04"]),
+        ):
+            api = EvidenceAPI(event=event)
+            self.assertEqual(api.job("iOS Duo")["labels"], expected)
+            report = evidence.inspect_jobs(api.run, REPO, api.jobs, get=api)
+            self.assertEqual(report["blocked"], [])
+            api.job("iOS Duo")["labels"] = wrong
+            report = evidence.inspect_jobs(api.run, REPO, api.jobs, get=api)
+            self.assertEqual([item["job"] for item in report["blocked"]], ["iOS Duo"])
 
     def test_never_infer_gap_from_absent_runner_or_loose_message(self):
         for message in (

@@ -13,6 +13,16 @@ LANE_JOBS = {
 # The routing and policy control jobs themselves must really pass.
 RUNNER_GAP_JOBS = REQUIRED_JOBS - {"Checks", "Release checks"}
 HOSTED_LABELS = {
+    name: ["ubuntu-24.04"] for name in REQUIRED_JOBS
+}
+PR_HOSTED_LABELS = {
     name: ["xcode-27"] if name in IOS_JOBS.values() else ["ubuntu-24.04"]
     for name in REQUIRED_JOBS
 }
+
+
+def hosted_labels(name, event):
+    """Expected runner labels for this workflow event; unknown events fail closed."""
+    if name not in REQUIRED_JOBS or event not in ("push", "pull_request"):
+        raise ValueError("Unknown job or workflow event for hosted runner evidence")
+    return (HOSTED_LABELS if event == "push" else PR_HOSTED_LABELS)[name]

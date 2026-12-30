@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from job_contract import HOSTED_LABELS, LANE_JOBS, REQUIRED_JOBS, RUNNER_GAP_JOBS
+from job_contract import LANE_JOBS, REQUIRED_JOBS, RUNNER_GAP_JOBS, hosted_labels
 
 WORKFLOW = ".github/workflows/ci.yml"
 ACQUISITION_MESSAGE = (
@@ -80,12 +80,14 @@ def runner_unavailable(job, run, repo, get=api):
     job_identity(job, run)
     name = job["name"]
     require(name in RUNNER_GAP_JOBS, "Control jobs cannot use runner-gap exceptions")
+    require(job.get("labels") == hosted_labels(name, run.get("event")),
+            "Wrong event-specific hosted runner labels")
     require(job.get("status") == "completed" and job.get("conclusion") == "cancelled",
             "Only completed/cancelled acquisition gaps are recognized")
     require(job.get("steps") == [] and type(job.get("runner_id")) is int and job["runner_id"] == 0
             and job.get("runner_name") == "" and type(job.get("runner_group_id")) is int
             and job["runner_group_id"] == 0
-            and job.get("runner_group_name") == "" and job.get("labels") == HOSTED_LABELS[name],
+            and job.get("runner_group_name") == "",
             "Job was picked up, used another runner, or has incomplete runner evidence")
     prefix = f"https://api.github.com/repos/{repo}/check-runs/"
     check_url = job.get("check_run_url", "")
@@ -155,6 +157,12 @@ def inspect_jobs(run, repo, jobs, required=REQUIRED_JOBS, get=api):
             report["blocked"].append({"job": name, "reason": "Missing or duplicate required job"})
             continue
         job = matches[0]
+        try:
+            require(job.get("labels") == hosted_labels(name, run.get("event")),
+                    "Wrong event-specific hosted runner labels")
+        except ValueError as error:
+            report["blocked"].append({"job": name, "reason": str(error)})
+            continue
         if job.get("status") == "completed" and job.get("conclusion") == "success":
             report["passed"].append(name)
             continue
