@@ -17,22 +17,28 @@ from job_contract import IOS_JOBS
 def context(destination, run_id, attempt):
     if destination not in IOS_JOBS or not all(re.fullmatch(r'[1-9][0-9]*', s) for s in (run_id, attempt)):
         raise ValueError('Invalid CI destination, run or attempt')
-    return f'native/{destination}/{run_id}/{attempt}'
+    # GitHub combines the latest result for each context. Keep its name stable
+    # across reruns, but bind every report to one attempt in the description.
+    return f'native/{destination}', f'{run_id}/{attempt}: '
 
 
 def result(statuses, expected, owner):
     # The statuses endpoint is newest first. Never fall through to an older success.
-    current = next((s for s in statuses if s.get('context') == expected), None)
+    name, prefix = expected
+    current = next((s for s in statuses if s.get('context') == name), None)
     if current is None:
         return None
     if current.get('creator', {}).get('login') != owner:
         raise ValueError('Native result was not reported by the repository owner')
+    description = current.get('description') or ''
+    if not description.startswith(prefix):
+        return None
     state = current.get('state')
     if state == 'pending':
         return None
     if state != 'success':
         raise ValueError(f'Native verification did not pass: {expected}')
-    summary = current.get('description') or ''
+    summary = description.removeprefix(prefix)
     if not re.fullmatch(r'Xcode 27\.2: [1-9][0-9]* unit, [1-9][0-9]* UI, 0 skipped', summary):
         raise ValueError('Native verification is missing XCTest counts or includes skipped tests')
     return summary
@@ -98,11 +104,12 @@ def verify_on_mac(destination, run_id, attempt):
 
     def publish(state, message):
         subprocess.run(['gh', 'api', '--method', 'POST', f'repos/{repo}/statuses/{sha}',
-                        '--silent', '-f', f'context={key}', '-f', f'state={state}',
-                        '-f', f'description={message}'], check=True)
+                        '--silent', '-f', f'context={key[0]}', '-f', f'state={state}',
+                        '-f', f'description={key[1]}{message}'], check=True)
 
     check()
-    if any(s['context'] == key for s in fetch(f'repos/{repo}/commits/{sha}/statuses?per_page=100')):
+    if any(s['context'] == key[0] and (s.get('description') or '').startswith(key[1])
+           for s in fetch(f'repos/{repo}/commits/{sha}/statuses?per_page=100')):
         raise ValueError('This destination already has an owner report; rerun CI for fresh evidence')
     work = tempfile.mkdtemp(prefix='recipeworkshop-ios-')
     print(f'Private evidence: {work}')

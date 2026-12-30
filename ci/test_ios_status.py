@@ -11,8 +11,8 @@ class NativeStatusTests(unittest.TestCase):
     env = dict(GITHUB_REPOSITORY='owner/app', GITHUB_REPOSITORY_OWNER='owner',
                GITHUB_SHA='b' * 40, GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2',
                GITHUB_EVENT_NAME='push', GITHUB_REF='refs/heads/main')
-    passed = dict(context='native/duo/123/2', creator={'login': 'owner'}, state='success',
-                  description='Xcode 27.2: 31 unit, 5 UI, 0 skipped')
+    passed = dict(context='native/duo', creator={'login': 'owner'}, state='success',
+                  description='123/2: Xcode 27.2: 31 unit, 5 UI, 0 skipped')
 
     def test_wait_targets_exact_commit_and_retries_pending_and_unavailable_reads(self):
         get = Mock(side_effect=[subprocess.TimeoutExpired('gh', 30),
@@ -23,18 +23,28 @@ class NativeStatusTests(unittest.TestCase):
         self.assertEqual(get.call_args.args, ('repos/owner/app/commits/' + 'b' * 40 + '/statuses?per_page=100',))
 
     def test_no_cross_destination_run_or_attempt_reuse(self):
-        for key in ['native/phone/123/2', 'native/duo/124/2', 'native/duo/123/1']:
+        for args in [('phone', '123', '2'), ('duo', '124', '2'), ('duo', '123', '1')]:
+            key = status.context(*args)
             self.assertIsNone(status.result([self.passed], key, 'owner'))
         with patch('builtins.print'), self.assertRaisesRegex(ValueError, 'No verified result'):
             status.wait('phone', self.env, lambda _: [self.passed], sleep=lambda _: None,
                         clock=Mock(side_effect=[0, 1, 1801]))
 
+    def test_rerun_replaces_a_failure_without_reusing_an_earlier_pass(self):
+        first = status.context('duo', '123', '1')
+        second = status.context('duo', '123', '2')
+        self.assertEqual(first[0], second[0])
+        old = self.passed | {'state': 'failure', 'description': '123/1: Native verification failed'}
+        self.assertIsNone(status.result([old], second, 'owner'))
+        self.assertIsNotNone(status.result([self.passed, old], second, 'owner'))
+        self.assertIsNone(status.result([self.passed, old], first, 'owner'))
+
     def test_invalid_or_failing_latest_status_never_falls_back(self):
         for edit in [{'creator': {'login': 'other'}}, {'state': 'failure'}, {'state': 'error'},
-                     {'description': 'Xcode 27.2: 31 unit, 0 UI, 0 skipped'},
-                     {'description': 'Xcode 27.2: 31 unit, 4 UI, 1 skipped'}, {'description': None}]:
+                     {'description': '123/2: Xcode 27.2: 31 unit, 0 UI, 0 skipped'},
+                     {'description': '123/2: Xcode 27.2: 31 unit, 4 UI, 1 skipped'}, {'description': '123/2: '}]:
             with self.subTest(edit=edit), self.assertRaises(ValueError):
-                status.result([self.passed | edit, self.passed], self.passed['context'], 'owner')
+                status.result([self.passed | edit, self.passed], status.context('duo', '123', '2'), 'owner')
 
     def test_pull_requests_and_untrusted_refs_cannot_use_main_evidence(self):
         get = Mock()
