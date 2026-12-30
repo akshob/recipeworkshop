@@ -4,10 +4,15 @@
 renames include deleted inputs. Unknown inputs and CI changes run all lanes.
 Platform-only changes run that platform; shared inputs run both. Demo catalog
 changes also run Worker tests. Posts run website/catalog, not native builds.
-Every main push runs **Checks, iOS, Android, Catalog, Website, Worker**, then
-**Release checks**. Keep those names synchronized with `release-guard.py`.
-Obsolete CI is cancelled; the two native jobs run in parallel on hosted runners.
-The two iOS simulator destinations run sequentially within their one job.
+Every main push runs **Checks, iOS iPhone, iOS Duo, Android, Catalog, Website,
+Worker**, then **Release checks**. Keep the matrix names synchronized with
+`job_contract.py`, shared by the exact-SHA release guard and timing tool.
+Obsolete CI is cancelled. iPhone and Duo run in separate hosted matrix jobs,
+in parallel with Android, with no matrix fail-fast and at most two concurrent
+iOS jobs. Each iOS destination is bounded to 50 minutes and has independent
+cache/restore keys and destination/SHA/attempt-qualified test artifacts.
+The `ios` aggregate dependency must succeed for **Release checks** to pass;
+the release guard also requires both named destination jobs individually.
 
 Actions are commit-pinned (annotated tags peeled to commits), checkouts do not
 retain credentials, and tokens are read-only. PRs receive no service/signing
@@ -18,7 +23,8 @@ The website build explicitly uses an empty base URL for the custom apex domain.
 ## Coverage and limits
 
 - iOS: Swift core and policy packages, policy Release checks, Xcode unit/UI
-  suite on iPhone 18 Pro and iPhone Duo. Each xcresult must contain exact passing
+  suite in full on **each** of iPhone 18 Pro and iPhone Duo, with a 240-second
+  maximum per-test execution allowance. Each xcresult must contain exact passing
   `nodeIdentifierURL` cases for both empty-catalog and synthetic cooking/relaunch
   UI journeys and the state round-trip unit case. Missing/skipped cases fail.
   The demo JSON belongs only to the UI-test runner, never the shipped app.
@@ -36,16 +42,25 @@ The website build explicitly uses an empty base URL for the custom apex domain.
 The documented hosted image label is `xcode-27`; **Xcode 27.2 (27B52)** and
 **XcodeGen 2.46.0** are required, not silently substituted. Actionlint 1.7.12
 predates that label, so only its exact unknown-label warning is ignored.
-Actual tool/runtime availability still needs an authorized hosted run.
-There is no self-hosted fallback. Cold/warm run links and timings
-remain unmeasured; timeout values are not performance evidence. Duo simulator
+There is no self-hosted fallback. Record successful cold/warm run links and
+timings independently for the parallel destinations before claiming timing
+acceptance; the 50-minute job bounds are not performance evidence. Duo simulator
 coverage is not evidence of physical fold/posture transitions.
+
+The script now requires exactly one explicit destination per invocation.
+For local reproduction, run one at a time (not in parallel on a shared Mac):
+
+```sh
+RUNNER_TEMP="$(mktemp -d)" bash ci/ios-checks.sh phone
+RUNNER_TEMP="$(mktemp -d)" bash ci/ios-checks.sh duo
+```
 
 After owner publication, retain the first successful main-push attempt whose
 cache logs confirm misses, then an owner-authorized rerun of the **same SHA**
 after cache population with confirmed hits. Record both run IDs and attempt
 numbers. Read their per-lane queue/duration, per-step duration, and parallel
-native wall time without starting another run:
+native wall time across **iOS iPhone, iOS Duo and Android** without starting
+another run:
 
 ```sh
 python3 ci/timings.py --repo akshob/recipeworkshop \
@@ -54,8 +69,10 @@ python3 ci/timings.py --repo akshob/recipeworkshop \
 
 Requires read-only `gh` access after publication. This helper neither runs jobs
 nor changes caches. It rejects different SHAs, failed/non-push attempts and
-missing native jobs. Cache classification must be confirmed from logs, not
-inferred from speed. Grouped script phases are explicitly reported as grouped,
+missing/duplicate/skipped native destination jobs; a legacy single `iOS` job
+cannot substitute for the two destinations. Cache classification must be
+confirmed independently for each destination from its logs, not inferred from
+speed. Grouped script phases are explicitly reported as grouped,
 not fabricated simulator-boot/UI splits. No timing acceptance is claimed yet.
 
 ## Offline unsigned preflight on an Xcode 27.2 Mac
@@ -96,7 +113,8 @@ test owner decryption before the first release.
 
 The exact checked-out SHA must have a completed successful **push** CI on main,
 in this repository and workflow, with every required job actually successful in
-the current CI attempt. No ancestor, docs-only, manual-CI, fork, skipped-lane or
+the current CI attempt, including **iOS iPhone**, **iOS Duo** and **Android**.
+No ancestor, docs-only, manual-CI, fork, skipped-lane or
 nonowner-rerun exceptions. Recheck after environment approval, before signing,
 and immediately before upload. A signing archive must come from the same
 workflow attempt, a clean Git checkout, and never an unsigned snapshot.

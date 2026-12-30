@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from job_contract import NATIVE_JOBS
+
 
 def api(path):
     return json.loads(subprocess.check_output(["gh", "api", path], text=True))
@@ -36,11 +38,11 @@ def attempt(repo, selection, get=api):
     jobs = payload["jobs"]
     if payload["total_count"] != len(jobs):
         raise ValueError("Truncated timing evidence")
-    native = [job for job in jobs if job["name"] in ("iOS", "Android")]
-    if len(native) != 2 or {job["name"] for job in native} != {"iOS", "Android"} or any(
+    native = [job for job in jobs if job["name"] in NATIVE_JOBS]
+    if len(native) != len(NATIVE_JOBS) or {job["name"] for job in native} != NATIVE_JOBS or any(
         job["status"] != "completed" or job["conclusion"] != "success" for job in native
     ):
-        raise ValueError("Both native jobs must actually pass")
+        raise ValueError("iOS iPhone, iOS Duo and Android jobs must each actually pass")
     return {
         "selection": selection, "sha": run["head_sha"], "url": run["html_url"],
         "native_wall_seconds": seconds(

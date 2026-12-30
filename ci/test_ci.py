@@ -7,6 +7,8 @@ import subprocess
 import tempfile
 import unittest
 
+from job_contract import IOS_JOBS, NATIVE_JOBS
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -123,12 +125,20 @@ class GuardTests(unittest.TestCase):
     def test_missing_skipped_failed_duplicate_jobs(self):
         self.assertTrue(guard.jobs_pass(self.jobs))
         for name in guard.REQUIRED_JOBS:
-            for conclusion in ("skipped", "failure", "cancelled", None):
+            for conclusion in ("skipped", "failure", "cancelled", "timed_out", None):
                 jobs = copy.deepcopy(self.jobs)
                 next(job for job in jobs if job["name"] == name)["conclusion"] = conclusion
                 self.assertFalse(guard.jobs_pass(jobs))
             self.assertFalse(guard.jobs_pass([job for job in self.jobs if job["name"] != name]))
         self.assertFalse(guard.jobs_pass(self.jobs + [self.jobs[0]]))
+
+    def test_legacy_ios_job_cannot_replace_matrix_destinations(self):
+        legacy = [job for job in self.jobs if job["name"] not in IOS_JOBS.values()]
+        legacy.append(dict(name="iOS", status="completed", conclusion="success"))
+        self.assertFalse(guard.jobs_pass(legacy))
+        for missing in IOS_JOBS.values():
+            partial = [job for job in self.jobs if job["name"] != missing]
+            self.assertFalse(guard.jobs_pass(partial + [legacy[-1]]))
 
     def test_api_contract_latest_attempt_only(self):
         calls = []
@@ -215,24 +225,50 @@ class TimingTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 timings.attempt(REPO, "1:1", get=lambda _: {"event": event})
 
-    def test_existing_attempt_per_lane_accounting(self):
+    def timing_jobs(self):
+        return [
+            dict(name=name, status="completed", conclusion="success", steps=[],
+                 created_at="2026-12-29T00:00:00Z", started_at=start, completed_at=end)
+            for name, start, end in (
+                ("iOS iPhone", "2026-12-29T00:00:10Z", "2026-12-29T00:01:00Z"),
+                ("iOS Duo", "2026-12-29T00:00:20Z", "2026-12-29T00:02:00Z"),
+                ("Android", "2026-12-29T00:00:30Z", "2026-12-29T00:01:30Z"),
+            )
+        ]
+
+    def timing_report(self, jobs):
         run = dict(event="push", head_branch="main", status="completed", conclusion="success",
                    path=".github/workflows/ci.yml", head_repository={"full_name": REPO},
                    head_sha=SHA, html_url="https://github.com/example/repo/actions/runs/1")
-        jobs = [
-            dict(name=name, status="completed", conclusion="success", steps=[],
-                 created_at="2026-12-29T00:00:00Z", started_at="2026-12-29T00:00:10Z",
-                 completed_at="2026-12-29T00:01:00Z")
-            for name in ("iOS", "Android")
-        ]
         def get(path):
             return {"total_count": len(jobs), "jobs": jobs} if "/jobs?" in path else run
-        report = timings.attempt(REPO, "1:1", get=get)
-        self.assertEqual(report["native_wall_seconds"], 50)
-        self.assertEqual(report["lanes"]["Android"]["queue_seconds"], 10)
-        jobs[0]["conclusion"] = "skipped"
+        return timings.attempt(REPO, "1:1", get=get)
+
+    def test_existing_attempt_per_lane_accounting(self):
+        report = self.timing_report(self.timing_jobs())
+        self.assertEqual(set(report["lanes"]), NATIVE_JOBS)
+        self.assertEqual(report["native_wall_seconds"], 110)
+        self.assertEqual(report["lanes"]["iOS Duo"]["duration_seconds"], 100)
+        self.assertEqual(report["lanes"]["Android"]["queue_seconds"], 30)
+
+    def test_native_destination_missing_failed_duplicate_or_legacy_is_rejected(self):
+        for name in NATIVE_JOBS:
+            jobs = self.timing_jobs()
+            without = [job for job in jobs if job["name"] != name]
+            duplicate = next(job for job in jobs if job["name"] == name)
+            for candidate in (without, jobs + [duplicate]):
+                with self.subTest(name=name, candidate=candidate):
+                    with self.assertRaises(ValueError):
+                        self.timing_report(candidate)
+            for result in ("skipped", "failure", "cancelled", "timed_out"):
+                candidate = copy.deepcopy(jobs)
+                next(job for job in candidate if job["name"] == name)["conclusion"] = result
+                with self.assertRaises(ValueError):
+                    self.timing_report(candidate)
+        legacy = self.timing_jobs()
+        legacy[0]["name"] = "iOS"
         with self.assertRaises(ValueError):
-            timings.attempt(REPO, "1:1", get=get)
+            self.timing_report(legacy)
 
 
 if __name__ == "__main__":

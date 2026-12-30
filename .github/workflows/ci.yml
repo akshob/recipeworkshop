@@ -40,15 +40,25 @@ jobs:
         run: python3 ci/route.py
 
   ios:
-    name: iOS
+    name: ${{ matrix.job_name }}
     needs: checks
     if: needs.checks.outputs.ios == 'true'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - destination: phone
+            job_name: iOS iPhone
+          - destination: duo
+            job_name: iOS Duo
     # GitHub-hosted Xcode image only; never route public PRs to a personal runner.
     runs-on: xcode-27
-    timeout-minutes: 30
+    timeout-minutes: 50
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
+      IOS_DESTINATION: ${{ matrix.destination }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -58,14 +68,14 @@ jobs:
           path: |
             app/ios-core/.build
             app/ios/.build
-          key: swift-${{ runner.os }}-xcode27.2-${{ github.ref }}-${{ hashFiles('app/ios-core/Package.swift', 'app/ios/Package.swift', 'app/ios-core/**/*.swift', 'app/ios/**/*.swift') }}
-          restore-keys: swift-${{ runner.os }}-xcode27.2-${{ github.ref }}-
-      - run: bash ci/ios-checks.sh
+          key: swift-${{ runner.os }}-xcode27.2-${{ matrix.destination }}-${{ github.ref }}-${{ hashFiles('app/ios-core/Package.swift', 'app/ios/Package.swift', 'app/ios-core/**/*.swift', 'app/ios/**/*.swift') }}
+          restore-keys: swift-${{ runner.os }}-xcode27.2-${{ matrix.destination }}-${{ github.ref }}-
+      - run: bash ci/ios-checks.sh "$IOS_DESTINATION"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: ios-tests-${{ github.sha }}
-          path: ${{ runner.temp }}/RecipeWorkshop-*.xcresult
+          name: ios-${{ matrix.destination }}-tests-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/RecipeWorkshop-${{ matrix.destination }}.xcresult
           retention-days: 7
 
   android:
@@ -177,6 +187,7 @@ jobs:
 
   release-checks:
     name: Release checks
+    # The ios dependency succeeds only when both matrix destinations succeed.
     needs: [checks, ios, android, catalog, website, worker]
     if: always()
     runs-on: ubuntu-24.04

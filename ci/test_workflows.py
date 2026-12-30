@@ -1,7 +1,12 @@
+import json
+import shlex
+import subprocess
+import sys
 import unittest
 
 import yaml
 
+from job_contract import IOS_JOBS, REQUIRED_JOBS
 from test_ci import ROOT
 
 
@@ -67,8 +72,102 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("python3 -m unittest discover -s app/android/smoke", text)
         self.assertNotIn("connectedDebugAndroidTest", text + script)
         ios = (ROOT / "ci/ios-checks.sh").read_text()
-        self.assertIn("for device in phone duo", ios)
+        self.assertNotIn("for device", ios)
+        self.assertIn('case "$device" in', ios)
+        self.assertIn("com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro", ios)
+        self.assertIn("com.apple.CoreSimulator.SimDeviceType.iPhone-Duo", ios)
+        self.assertIn("com.apple.CoreSimulator.SimRuntime.iOS-27-2-iPhone19-4", ios)
+        self.assertIn("source ci/xcodegen.sh", ios)
+        self.assertIn("swift test --package-path app/ios-core", ios)
+        self.assertIn("swift test --package-path app/ios\n", ios)
+        self.assertIn("swift test --package-path app/ios -c release", ios)
+        self.assertEqual(ios.count("xcodebuild test "), 1)
+        self.assertIn("-maximum-test-execution-time-allowance 240", ios)
+        self.assertNotIn("-only-testing", ios)
+        self.assertNotIn("-skip-testing", ios)
         self.assertIn("check-ios-results.py", ios)
+
+    def test_ios_matrix_names_bounds_and_independent_outputs(self):
+        jobs = workflow("ci")["jobs"]
+        ios = jobs["ios"]
+        strategy = ios["strategy"]
+        self.assertEqual(strategy["fail-fast"], "false")
+        self.assertEqual(strategy["max-parallel"], "2")
+        self.assertEqual(ios["timeout-minutes"], "50")
+        self.assertEqual(ios["name"], "${{ matrix.job_name }}")
+        destinations = strategy["matrix"]["include"]
+        self.assertEqual(len(destinations), 2)
+        self.assertEqual(
+            {entry["destination"]: entry["job_name"] for entry in destinations}, IOS_JOBS
+        )
+        self.assertEqual(ios["env"]["IOS_DESTINATION"], "${{ matrix.destination }}")
+        self.assertIn('bash ci/ios-checks.sh "$IOS_DESTINATION"',
+                      [step.get("run") for step in ios["steps"]])
+        cache = next(step for step in ios["steps"] if step.get("uses", "").startswith("actions/cache@"))
+        for field in ("key", "restore-keys"):
+            for key in cache["with"][field].splitlines():
+                self.assertIn("${{ matrix.destination }}", key)
+                self.assertIn("${{ github.ref }}", key)
+        artifact = next(step for step in ios["steps"]
+                        if step.get("uses", "").startswith("actions/upload-artifact@"))
+        self.assertEqual(artifact["if"], "always()")
+        for value in ("${{ matrix.destination }}", "${{ github.sha }}", "${{ github.run_attempt }}"):
+            self.assertIn(value, artifact["with"]["name"])
+        self.assertEqual(artifact["with"]["path"],
+                         "${{ runner.temp }}/RecipeWorkshop-${{ matrix.destination }}.xcresult")
+        expanded_names = [job["name"] for key, job in jobs.items() if key != "ios"]
+        expanded_names.extend(entry["job_name"] for entry in destinations)
+        self.assertEqual(len(expanded_names), len(REQUIRED_JOBS))
+        self.assertEqual(set(expanded_names), REQUIRED_JOBS)
+
+    def test_ios_script_rejects_bad_destinations_before_native_tools(self):
+        for args in ([], ["invalid"], ["phone", "duo"]):
+            with self.subTest(args=args):
+                result = subprocess.run(
+                    ["bash", "ci/ios-checks.sh", *args], cwd=ROOT,
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("xcodebuild", result.stderr)
+
+
+class AggregateTests(unittest.TestCase):
+    def aggregate(self, event, selected, overrides=None):
+        job = workflow("ci")["jobs"]["release-checks"]
+        self.assertEqual(job["if"], "always()")
+        flags = {lane: str(lane in selected).lower()
+                 for lane in ("ios", "android", "catalog", "website", "worker")}
+        needs = {
+            lane: {"result": "success" if flags[lane] == "true" else "skipped"}
+            for lane in flags
+        }
+        needs["checks"] = {"result": "success", "outputs": flags}
+        for lane, result in (overrides or {}).items():
+            needs[lane]["result"] = result
+        # Execute only the workflow's portable Python assertion with synthetic needs.
+        command = shlex.split(job["steps"][0]["run"])
+        self.assertEqual(command[:2], ["python3", "-c"])
+        return subprocess.run(
+            [sys.executable, *command[1:]], cwd=ROOT,
+            env={"RESULTS": json.dumps(needs), "GITHUB_EVENT_NAME": event},
+            capture_output=True, text=True, timeout=10,
+        ).returncode
+
+    def test_push_requires_successful_ios_matrix_and_all_other_lanes(self):
+        lanes = {"ios", "android", "catalog", "website", "worker"}
+        self.assertEqual(self.aggregate("push", lanes), 0)
+        for lane in lanes | {"checks"}:
+            for result in ("failure", "cancelled", "skipped"):
+                with self.subTest(lane=lane, result=result):
+                    self.assertNotEqual(self.aggregate("push", lanes, {lane: result}), 0)
+        # A main push cannot use PR-style routing to skip the matrix.
+        self.assertNotEqual(self.aggregate("push", lanes - {"ios"}), 0)
+
+    def test_pr_routing_and_failed_ios_matrix(self):
+        for lanes in (set(), {"ios"}, {"android"}):
+            self.assertEqual(self.aggregate("pull_request", lanes), 0)
+        for result in ("failure", "cancelled", "skipped"):
+            self.assertNotEqual(self.aggregate("pull_request", {"ios"}, {"ios": result}), 0)
 
 
 if __name__ == "__main__":

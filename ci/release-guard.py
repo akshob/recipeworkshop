@@ -6,9 +6,8 @@ import re
 import subprocess
 import sys
 
-REQUIRED_JOBS = {
-    "Checks", "iOS", "Android", "Catalog", "Website", "Worker", "Release checks"
-}
+from job_contract import REQUIRED_JOBS
+
 WORKFLOW = ".github/workflows/ci.yml"
 
 
@@ -88,7 +87,7 @@ def verify(repo, sha, get=api):
             continue  # Never accept truncated evidence.
         if jobs_pass(jobs["jobs"]):
             return run["html_url"]
-    raise ValueError("No exact successful main push CI with both native lanes and full checks")
+    raise ValueError("No exact successful main push CI with iPhone, Duo, Android and full checks")
 
 
 def main():

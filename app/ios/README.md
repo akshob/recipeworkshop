@@ -254,7 +254,7 @@ independent tabs and relaunch.
 covers draft entry/preview/review with disabled Send and draft restoration.
 `BetaSmokeTests/testPrivacyDiagnosticsAreOptionalAndDefaultOff` covers the
 optional default-off switch. These are separate tests to keep individual
-runs short; each UI test sets `executionTimeAllowance = 120`.
+runs short; each UI test sets `executionTimeAllowance = 240` for hosted runners.
 
 `BetaSmokeTests/testSyntheticCookingFavoriteChecklistAndStepSurviveRelaunch`
 loads **only the UI-test runner's** `catalog.demo.json` using
@@ -278,7 +278,12 @@ All four smokes use stable identifiers and keep named `XCTAttachment` screenshot
 for empty beta, filters, draft preview/review, privacy, recipe, guided
 step, restored checklist, Saved resume and layout in the `.xcresult`.
 On an Xcode 27.2 Mac with XcodeGen 2.46.0 and both simulator runtimes,
-run `RUNNER_TEMP="$(mktemp -d)" bash ci/ios-checks.sh` from the repository
-root to exercise the iPhone 18 Pro and iPhone Duo in sequence. Review the
-screenshots before distribution. The automated tests do not drive physical
+run each destination separately from the repository root:
+
+```sh
+RUNNER_TEMP="$(mktemp -d)" bash ci/ios-checks.sh phone
+RUNNER_TEMP="$(mktemp -d)" bash ci/ios-checks.sh duo
+```
+
+Review the screenshots before distribution. The automated tests do not drive physical
 posture transitions, VoiceOver, or local network permission prompts.
