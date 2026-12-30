@@ -6,7 +6,30 @@ import unittest
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
-from emulator_smoke import DUMP_PATH, Smoke, emulator_serial, find_node, main
+from emulator_smoke import DUMP_PATH, MAX_OS_ANR_WAITS, Smoke, emulator_serial, find_node, main
+
+
+def dialog_xml(title="System UI isn't responding", wait_text="Wait", wait_id="android:id/aerr_wait",
+               enabled="true", clickable="true", package="android", extra="",
+               visible="true", bounds="[20,40][100,80]"):
+    root = ET.Element("hierarchy", rotation="0")
+    panel = ET.SubElement(root, "node", package=package, **{
+        "class": "android.widget.FrameLayout", "resource-id": "android:id/parentPanel",
+    })
+    ET.SubElement(panel, "node", package=package, text=title, **{
+        "class": "android.widget.TextView", "resource-id": "android:id/alertTitle",
+    })
+    ET.SubElement(panel, "node", package=package, text=wait_text, enabled=enabled,
+                  clickable=clickable, bounds=bounds, **{
+                      "class": "android.widget.Button", "resource-id": wait_id, "visible-to-user": visible,
+                  })
+    ET.SubElement(panel, "node", package=package, text="Close app", enabled="true",
+                  clickable="true", bounds="[120,40][200,80]", **{
+                      "class": "android.widget.Button", "resource-id": "android:id/aerr_close",
+                  })
+    if extra:
+        panel.append(ET.fromstring(extra))
+    return ET.tostring(root, encoding="unicode")
 
 
 class SmokeDriverTest(unittest.TestCase):
@@ -83,6 +106,128 @@ class SmokeDriverTest(unittest.TestCase):
             ("exec-out", "cat", DUMP_PATH),
         ], [call.args for call in command.call_args_list])
         parse.assert_called_once_with(xml)
+
+    def test_only_identified_os_anr_selects_visible_wait_then_assertion_still_runs(self):
+        app = ('<hierarchy><node package="org.recipeworkshop.android.debug" '
+               'text="Local demo · synthetic recipes" enabled="true" bounds="[10,20][50,80]"/></hierarchy>')
+        for title in ("System UI isn't responding", "System UI isn’t responding.",
+                      "Launcher isn't responding", "Launcher3 is not responding",
+                      "Pixel Launcher isn't responding", "Quickstep isn't responding"):
+            with self.subTest(title=title):
+                smoke = Smoke("unused-adb", "emulator-5554")
+                with patch.object(smoke, "run", side_effect=[
+                    "", "", dialog_xml(title=title), "", "", "", app,
+                ]) as command, patch("emulator_smoke.time.sleep"), patch("builtins.print"):
+                    self.assertEqual((30, 50), smoke.see("Local demo · synthetic recipes"))
+                self.assertEqual(1, smoke.os_anr_waits)
+                self.assertEqual([("shell", "input", "tap", "60", "60")], [
+                    call.args for call in command.call_args_list if call.args[:3] == ("shell", "input", "tap")
+                ])
+                self.assertEqual(2, sum(
+                    call.args == ("shell", "rm", "-f", DUMP_PATH) for call in command.call_args_list
+                ))
+                self.assertIsNone(smoke.android_ui)
+
+    def test_app_failures_crashes_permissions_and_ambiguous_dialogs_never_tapped(self):
+        dialogs = [
+            dialog_xml(title="Recipe Workshop isn't responding"),
+            dialog_xml(title="System UI keeps stopping"),
+            dialog_xml(title="System UI has stopped"),
+            dialog_xml(title="Recipe Workshop keeps stopping"),
+            dialog_xml(title="Allow notifications?", wait_text="Allow", wait_id="android:id/button1"),
+            dialog_xml(title="Launcher helper isn't responding"),
+            dialog_xml(title="Wait for this app?", wait_text="Wait"),
+            dialog_xml(enabled="false"),
+            dialog_xml(clickable="false"),
+            dialog_xml(visible="false"),
+            dialog_xml(bounds="[0,0][0,0]"),
+            dialog_xml(wait_id="android:id/button1"),
+            dialog_xml(package="org.recipeworkshop.android.debug"),
+            dialog_xml(extra='<node package="org.recipeworkshop.android.debug" text="Save"/>'),
+            dialog_xml(extra='<node package="android" text="Recipe Workshop isn’t responding"/>'),
+            dialog_xml(extra='<node package="android" resource-id="android:id/permission_message" text="Allow?"/>'),
+            dialog_xml(extra='<node package="android" resource-id="android:id/aerr_wait" text="Wait" '
+                             'enabled="true" clickable="true" bounds="[200,40][300,80]"/>'),
+        ]
+        for xml in dialogs:
+            with self.subTest(xml=xml):
+                smoke = Smoke("unused-adb", "emulator-5554")
+                with patch.object(smoke, "run", side_effect=["", "", xml]) as command:
+                    packages = {n.get("package") for n in ET.fromstring(xml).iter("node") if n.get("package")}
+                    if packages == {"android"}:
+                        with self.assertRaisesRegex(ValueError, "Unrecognized Android-only UI"):
+                            smoke.node("Local demo · synthetic recipes")
+                    else:
+                        self.assertIsNone(smoke.node("Local demo · synthetic recipes"))
+                self.assertEqual(0, smoke.os_anr_waits)
+                self.assertEqual(3, command.call_count)  # Only remove, dump, read; never input.
+
+    def test_os_wait_budget_is_global_and_fails_instead_of_recovering_forever(self):
+        smoke = Smoke("unused-adb", "emulator-5554")
+        responses = ["", "", dialog_xml(), ""] * MAX_OS_ANR_WAITS + ["", "", dialog_xml()]
+        with patch.object(smoke, "run", side_effect=responses) as command, patch("builtins.print"):
+            for _ in range(MAX_OS_ANR_WAITS):
+                with self.assertRaisesRegex(ValueError, "awaiting fresh UI"):
+                    smoke.node("Still missing")
+            with self.assertRaisesRegex(AssertionError, "OS ANR Wait budget exhausted"):
+                smoke.node("Still missing")
+        self.assertEqual(MAX_OS_ANR_WAITS, sum(
+            call.args[:3] == ("shell", "input", "tap") for call in command.call_args_list
+        ))
+
+    def test_recognized_os_wait_does_not_extend_original_deadline_or_satisfy_assertion(self):
+        smoke = Smoke("unused-adb", "emulator-5554")
+        with patch.object(smoke, "run", side_effect=["", "", dialog_xml(), ""]), \
+             patch("emulator_smoke.time.monotonic", side_effect=[0, 0, 25]), \
+             patch("emulator_smoke.time.sleep"), patch("builtins.print"):
+            with self.assertRaisesRegex(AssertionError, "Timed out: visible UI: Missing marker"):
+                smoke.see("Missing marker")
+        self.assertEqual(1, smoke.os_anr_waits)
+
+    def test_unrecognized_android_dialog_timeout_has_sanitized_root_controls(self):
+        title = ("Unexpected dialog \u202e owner@example.test https://example.test/secret "
+                 "/data/private/draft " + "x" * 40)
+        extra = ('<node package="android" class="android.widget.EditText" '
+                 'resource-id="android:id/input" text="private draft contents" '
+                 'content-desc="secret contact" password="true"/>')
+        xml = dialog_xml(title=title, wait_text="Allow", wait_id="android:id/button1", extra=extra)
+        smoke = Smoke("unused-adb", "emulator-5554")
+        with patch.object(smoke, "run", side_effect=["", "", xml]) as command, \
+             patch("emulator_smoke.time.monotonic", side_effect=[0, 0, 25]), \
+             patch("emulator_smoke.time.sleep"):
+            with self.assertRaises(AssertionError) as failure:
+                smoke.see("Missing marker")
+        message = str(failure.exception)
+        for evidence in ("last UI packages: ['android']", "rotation=0", "android:id/alertTitle",
+                         "Unexpected dialog", "android.widget.Button", "Allow", "[20,40][100,80]",
+                         "[redacted-email]", "[redacted-url/path]", "[redacted-input]", "check AVD readiness"):
+            self.assertIn(evidence, message)
+        for private in ("owner@example.test", "https://example.test/secret", "/data/private/draft",
+                        "x" * 40, "private draft contents", "secret contact", "\u202e"):
+            self.assertNotIn(private, message)
+        self.assertLessEqual(len(smoke.android_ui), 2400)
+        self.assertEqual(3, command.call_count)
+
+    def test_android_only_root_without_text_still_describes_window_geometry(self):
+        smoke = Smoke("unused-adb", "emulator-5554")
+        xml = ('<hierarchy rotation="1"><node package="android" class="android.widget.FrameLayout" '
+               'bounds="[0,0][1080,2400]" enabled="true" clickable="false"/></hierarchy>')
+        with patch.object(smoke, "run", side_effect=["", "", xml]):
+            with self.assertRaisesRegex(ValueError, "Unrecognized Android-only UI"):
+                smoke.node("Missing marker")
+        for evidence in ("rotation=1", "android.widget.FrameLayout", "[0,0][1080,2400]"):
+            self.assertIn(evidence, smoke.android_ui)
+
+    def test_unknown_framework_dialog_cannot_satisfy_app_target_or_receive_tap(self):
+        smoke = Smoke("unused-adb", "emulator-5554")
+        xml = dialog_xml(title="Unknown dialog", wait_text="Save", wait_id="android:id/button1")
+        with patch.object(smoke, "run", side_effect=["", "", xml]) as command, \
+             patch("emulator_smoke.time.monotonic", side_effect=[0, 0, 25]), \
+             patch("emulator_smoke.time.sleep"):
+            with self.assertRaisesRegex(AssertionError, "Timed out: visible UI: Save"):
+                smoke.tap("Save")
+        self.assertEqual(3, command.call_count)
+        self.assertEqual(0, smoke.os_anr_waits)
 
     def test_scenario_uses_standard_clear_visible_lunch_and_actual_relaunch(self):
         smoke = Smoke("unused-adb", "emulator-5554")

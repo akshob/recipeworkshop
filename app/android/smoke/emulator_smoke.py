@@ -7,11 +7,16 @@ import os
 import re
 import subprocess
 import time
+import unicodedata
 import xml.etree.ElementTree as ET
 
 PACKAGE = "org.recipeworkshop.android.debug"
 MAIN = f"{PACKAGE}/org.recipeworkshop.android.MainActivity"
 DUMP_PATH = "/data/local/tmp/recipeworkshop-smoke.xml"
+MAX_OS_ANR_WAITS = 2
+OS_ANR_TITLE = re.compile(
+    r"(System UI|Launcher|Launcher3|Pixel Launcher|Quickstep) (?:isn't|is not) responding\.?"
+)
 
 
 def emulator_serial(value):
@@ -39,11 +44,80 @@ def find_node(xml, label):
     return None
 
 
+def safe_diagnostic(value, limit=120):
+    value = " ".join("".join(c for c in value if not unicodedata.category(c).startswith("C")).split())
+    value = re.sub(r"https?://\S+|(?:/[^\s,;]+)+", "[redacted-url/path]", value)
+    value = re.sub(r"\b[^\s@]+@[^\s@]+\b", "[redacted-email]", value)
+    value = re.sub(r"\b[A-Za-z0-9_=-]{32,}\b", "[redacted-token]", value)
+    return value[:limit] + ("…" if len(value) > limit else "")
+
+
+def android_ui_diagnostic(tree):
+    """Bounded framework-only context, never a raw XML dump or editable values."""
+    nodes = list(tree.iter("node"))
+    details = []
+    for index, node in enumerate(nodes):
+        if index and not any(node.get(key) for key in ("text", "content-desc", "resource-id")):
+            continue
+        editable = (node.get("password") == "true" or node.get("editable") == "true" or
+                    any(kind in node.get("class", "") for kind in ("EditText", "AutoCompleteTextView")))
+        resource_id = node.get("resource-id", "")
+        widget = node.get("class", "")
+        detail = {
+            "id": resource_id[:120] if re.fullmatch(r"android:id/[A-Za-z0-9_]+", resource_id) else "",
+            "class": widget[:120] if re.fullmatch(r"(?:android|com\.android)(?:\.[A-Za-z0-9_$]+)+", widget) else "",
+            "text": "[redacted-input]" if editable else safe_diagnostic(node.get("text", "")),
+            "desc": "[redacted-input]" if editable else safe_diagnostic(node.get("content-desc", "")),
+            "enabled": safe_diagnostic(node.get("enabled", "")),
+            "clickable": safe_diagnostic(node.get("clickable", "")),
+            "bounds": safe_diagnostic(node.get("bounds", "")),
+        }
+        details.append(detail)
+        if len(details) == 8:
+            break
+    return (f"rotation={safe_diagnostic(tree.get('rotation', '?'))}; nodes={len(nodes)}; "
+            f"controls={json.dumps(details, ensure_ascii=True)}")[:2400]
+
+
+def os_anr_wait(tree):
+    """Only a framework ANR for an allowlisted OS component may select Wait."""
+    nodes = list(tree.iter("node"))
+    if {n.get("package") for n in nodes if n.get("package")} != {"android"}:
+        return None
+    texts = [" ".join(n.get("text", "").replace("’", "'").split()) for n in nodes]
+    titles = [
+        match.group(1) for node, text in zip(nodes, texts)
+        if node.get("package") == "android" and (match := OS_ANR_TITLE.fullmatch(text))
+    ]
+    if len(titles) != 1:
+        return None
+    # Refuse mixed/ambiguous crash, app-ANR or permission content even if the
+    # known OS title also appears somewhere in the same root.
+    if any("permission" in n.get("resource-id", "").lower() for n in nodes):
+        return None
+    for text in texts:
+        folded = text.casefold()
+        if ("keeps stopping" in folded or "has stopped" in folded or
+                ("responding" in folded and not OS_ANR_TITLE.fullmatch(text))):
+            return None
+    buttons = [
+        n for n in nodes
+        if n.get("package") == "android" and n.get("resource-id") == "android:id/aerr_wait" and n.get("text") == "Wait"
+        and n.get("enabled") == "true" and n.get("clickable") == "true"
+        and n.get("visible-to-user") != "false"
+    ]
+    if len(buttons) == 1 and (position := find_node(buttons[0], "Wait")):
+        return titles[0], position
+    return None
+
+
 class Smoke:
     def __init__(self, adb, serial):
         self.adb = adb
         self.serial = emulator_serial(serial)
         self.visible_packages = []
+        self.android_ui = None
+        self.os_anr_waits = 0
 
     def run(self, *args):
         return subprocess.run(
@@ -62,6 +136,8 @@ class Smoke:
                 last_error = error
             time.sleep(0.3)
         raise AssertionError(f"Timed out: {description}; last UI packages: {self.visible_packages}; "
+                             f"last Android-only UI (check AVD readiness; no unrecognized dialog action taken): "
+                             f"{self.android_ui}; "
                              f"last error: {last_error}")
 
     def fresh_tree(self):
@@ -74,6 +150,21 @@ class Smoke:
         if tree.tag != "hierarchy" or tree.find("node") is None:
             raise ValueError("UI dump has no valid hierarchy.")
         self.visible_packages = sorted({node.get("package") for node in tree.iter("node") if node.get("package")})
+        self.android_ui = android_ui_diagnostic(tree) if self.visible_packages == ["android"] else None
+        if action := os_anr_wait(tree):
+            target, position = action
+            if self.os_anr_waits >= MAX_OS_ANR_WAITS:
+                raise AssertionError(f"OS ANR Wait budget exhausted ({MAX_OS_ANR_WAITS}); {self.android_ui}")
+            self.os_anr_waits += 1
+            self.run("shell", "input", "tap", *map(str, position))
+            print(f"Selected visible Wait for {target} OS ANR ({self.os_anr_waits}/{MAX_OS_ANR_WAITS}).")
+            # The existing wait loop must obtain a fresh tree and still prove
+            # its original assertion within its original deadline.
+            raise ValueError(f"Selected Wait for recognized {target} OS ANR; awaiting fresh UI.")
+        if self.visible_packages == ["android"]:
+            # Never mistake an unknown framework dialog's text/buttons for an
+            # app assertion or action (including crashes and permission UI).
+            raise ValueError("Unrecognized Android-only UI; no dialog action taken.")
         return tree
 
     def node_any(self, *labels):
