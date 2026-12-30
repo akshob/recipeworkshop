@@ -2,7 +2,7 @@
 set -euo pipefail
 [[ $(xcodebuild -version) == $'Xcode 27.2\nBuild version 27B52' ]] ||
   { echo "Expected hosted Xcode 27.2 (27B52)"; exit 1; }
-bash ci/xcodegen.sh
+source ci/xcodegen.sh
 swift test --package-path app/ios-core
 swift test --package-path app/ios
 swift test --package-path app/ios -c release
